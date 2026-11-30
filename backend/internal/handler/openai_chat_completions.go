@@ -100,6 +100,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
+	inlinedBody, inlineOK := h.inlineOpenAIFileRefs(c, subject.UserID, body)
+	if !inlineOK {
+		return
+	}
+	body = inlinedBody
+
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
 	setOpsRequestContext(c, reqModel, reqStream)

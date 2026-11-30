@@ -68,6 +68,10 @@ func NormalizeImageBillingTierOrDefault(size string) string {
 	return ImageBillingSize2K
 }
 
+// ResolveImageBillingSize bills the tier of the produced images, capped at the
+// tier the client requested. Some upstreams ignore the requested size (a
+// 1024x1024 request returning 1536x1024); the client must not pay for a larger
+// tier it never asked for, while smaller outputs still bill as produced.
 func ResolveImageBillingSize(inputSize string, outputSizes []string) ImageBillingSizeResolution {
 	inputSize = strings.TrimSpace(inputSize)
 	outputSizes = compactTrimmedStrings(outputSizes)
@@ -85,19 +89,25 @@ func ResolveImageBillingSize(inputSize string, outputSizes []string) ImageBillin
 			outputTier = tier
 		}
 	}
+	inputTier, inputTierOK := ClassifyImageBillingTier(inputSize)
 	if outputTier != "" {
-		return ImageBillingSizeResolution{
+		resolution := ImageBillingSizeResolution{
 			BillingSize: outputTier,
 			InputSize:   inputSize,
 			OutputSize:  outputSize,
 			Source:      ImageSizeSourceOutput,
 			Breakdown:   normalizeImageSizeBreakdown(breakdown),
 		}
+		if inputTierOK && imageTierRank(outputTier) > imageTierRank(inputTier) {
+			resolution.BillingSize = inputTier
+			resolution.Source = ImageSizeSourceInput
+		}
+		return resolution
 	}
 
-	if tier, ok := ClassifyImageBillingTier(inputSize); ok {
+	if inputTierOK {
 		return ImageBillingSizeResolution{
-			BillingSize: tier,
+			BillingSize: inputTier,
 			InputSize:   inputSize,
 			OutputSize:  outputSize,
 			Source:      ImageSizeSourceInput,

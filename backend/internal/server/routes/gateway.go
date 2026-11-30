@@ -39,7 +39,17 @@ func RegisterGatewayRoutes(
 		"/v1/embeddings":                  true,
 		"/backend-api/codex/alpha/search": true,
 	}
+	// Uploads are capped at max_file_bytes plus multipart framing instead of the
+	// much larger generic body limit, so oversize uploads are rejected early.
+	filesUploadBodyLimit := bodyLimit
+	if maxFile := cfg.Gateway.OpenAIFiles.MaxFileBytes; maxFile > 0 && maxFile+service.OpenAIFileMultipartOverheadBytes < cfg.Gateway.MaxBodySize {
+		filesUploadBodyLimit = middleware.RequestBodyLimit(maxFile+service.OpenAIFileMultipartOverheadBytes, bodyMemoryBudget)
+	}
 	groupBodyLimit := func(c *gin.Context) {
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/v1/files" {
+			filesUploadBodyLimit(c)
+			return
+		}
 		if textBodyRoutes[c.FullPath()] {
 			textBodyLimit(c)
 			return
@@ -106,6 +116,34 @@ func RegisterGatewayRoutes(
 					"message": "Images API is not supported for this platform",
 				},
 			})
+		}
+	}
+	deleteResponseHandler := func(c *gin.Context) {
+		if !isOpenAIResponsesCompatibleGatewayPlatform(c) {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": "Responses deletion is not supported for this platform",
+				},
+			})
+			return
+		}
+		h.OpenAIGateway.DeleteResponse(c)
+	}
+	filesHandler := func(next gin.HandlerFunc) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			if !isOpenAIResponsesCompatibleGatewayPlatform(c) {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+				c.JSON(http.StatusNotFound, gin.H{
+					"error": gin.H{
+						"type":    "not_found_error",
+						"message": "Files API is not supported for this platform",
+					},
+				})
+				return
+			}
+			next(c)
 		}
 	}
 	videoGenerationHandler := func(c *gin.Context) {
@@ -249,6 +287,13 @@ func RegisterGatewayRoutes(
 		gateway.GET("/responses", func(c *gin.Context) {
 			h.OpenAIGateway.ResponsesWebSocket(c)
 		})
+		gateway.DELETE("/responses/:response_id", deleteResponseHandler)
+		// OpenAI Files API: uploads are stored in the gateway and inlined into requests.
+		gateway.POST("/files", filesHandler(h.OpenAIGateway.FilesUpload))
+		gateway.GET("/files", filesHandler(h.OpenAIGateway.FilesList))
+		gateway.GET("/files/:file_id", filesHandler(h.OpenAIGateway.FilesRetrieve))
+		gateway.GET("/files/:file_id/content", filesHandler(h.OpenAIGateway.FilesContent))
+		gateway.DELETE("/files/:file_id", filesHandler(h.OpenAIGateway.FilesDelete))
 		// OpenAI Chat Completions API: auto-route based on group platform
 		gateway.POST("/chat/completions", func(c *gin.Context) {
 			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
@@ -402,6 +447,12 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/responses", bodyLimit, func(c *gin.Context) {
 		h.OpenAIGateway.ResponsesWebSocket(c)
 	})
+	rootRoute(http.MethodDelete, "/responses/:response_id", bodyLimit, deleteResponseHandler)
+	rootRoute(http.MethodPost, "/files", filesUploadBodyLimit, filesHandler(h.OpenAIGateway.FilesUpload))
+	rootRoute(http.MethodGet, "/files", bodyLimit, filesHandler(h.OpenAIGateway.FilesList))
+	rootRoute(http.MethodGet, "/files/:file_id", bodyLimit, filesHandler(h.OpenAIGateway.FilesRetrieve))
+	rootRoute(http.MethodGet, "/files/:file_id/content", bodyLimit, filesHandler(h.OpenAIGateway.FilesContent))
+	rootRoute(http.MethodDelete, "/files/:file_id", bodyLimit, filesHandler(h.OpenAIGateway.FilesDelete))
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)

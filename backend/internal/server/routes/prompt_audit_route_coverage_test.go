@@ -57,6 +57,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/images/batches/:id/cancel": "control-plane cancellation with no user prompt",
 		"/stt":                       "speech transcription is not a text-generation prompt",
 		"/custom-voices":             "voice profile management has no model prompt",
+		"/files":                     "file storage only; file content reaches a model solely through a Responses or Chat Completions request, which inlines it before the audit gate",
 	}
 
 	unclassified := make([]string, 0)

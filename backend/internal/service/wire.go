@@ -111,6 +111,29 @@ func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo Acco
 	return svc
 }
 
+// ProvideOpenAIResponseStateCleanupService attaches the local continuation
+// store to the gateway (HTTP previous_response_id for stateless upstreams) and
+// starts the expired-turn cleanup loop.
+func ProvideOpenAIResponseStateCleanupService(repo OpenAIResponseStateRepository, gateway *OpenAIGatewayService, cfg *config.Config) *OpenAIResponseStateCleanupService {
+	gateway.SetOpenAIResponseStateRepository(repo)
+	svc := NewOpenAIResponseStateCleanupService(repo, cfg.Gateway.OpenAIResponseState.CleanupInterval)
+	if cfg.Gateway.OpenAIResponseState.Enabled {
+		svc.Start()
+	}
+	return svc
+}
+
+// ProvideOpenAIFileCleanupService attaches the Files API to the gateway and
+// starts the expired-file cleanup loop.
+func ProvideOpenAIFileCleanupService(repo OpenAIFileRepository, gateway *OpenAIGatewayService, cfg *config.Config) *OpenAIFileCleanupService {
+	gateway.SetOpenAIFileService(NewOpenAIFileService(repo, cfg))
+	svc := NewOpenAIFileCleanupService(repo, cfg)
+	if cfg.Gateway.OpenAIFiles.Enabled {
+		svc.Start()
+	}
+	return svc
+}
+
 // ProvideOpenAIOAuthService creates OpenAIOAuthService with privacy/account enrichment support.
 func ProvideOpenAIOAuthService(
 	proxyRepo ProxyRepository,
@@ -899,6 +922,8 @@ var ProviderSet = wire.NewSet(
 	NewBatchImageDownloadService,
 	ProvideBatchImageCleanupService,
 	ProvideBatchImageWorkerRuntime,
+	ProvideOpenAIResponseStateCleanupService,
+	ProvideOpenAIFileCleanupService,
 	wire.Bind(new(AccountRuntimeBlocker), new(*OpenAIGatewayService)),
 	NewOAuthService,
 	ProvideClaudeResetCreditService,

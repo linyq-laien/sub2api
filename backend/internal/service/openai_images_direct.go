@@ -261,13 +261,27 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 			body, _ = sjson.SetBytes(body, fmt.Sprintf("data.%d.model", i), clientModel)
 		}
 	}
+	// ChatGPT OAuth may ignore the requested size. Resize to the requested WxH
+	// (scale, or fit+pad) before sizes, billing and URL conversion see the image.
+	resizeSpec := newOpenAIImageResizeSpec(parsed)
+	resultIndex := 0
 	for i, item := range gjson.GetBytes(body, "data").Array() {
-		if actualSize := detectOpenAIImageResultSize(item.Get("b64_json").String()); actualSize != "" {
+		encoded := strings.TrimSpace(item.Get("b64_json").String())
+		if encoded == "" {
+			continue
+		}
+		encoded, actualSize := enforceOpenAIImageResultSize(encoded, resizeSpec)
+		if actualSize != "" {
+			body, _ = sjson.SetBytes(body, fmt.Sprintf("data.%d.b64_json", i), encoded)
 			body, _ = sjson.SetBytes(body, fmt.Sprintf("data.%d.size", i), actualSize)
 			if i == 0 {
 				body, _ = sjson.SetBytes(body, "size", actualSize)
 			}
+			if resultIndex < len(results) {
+				results[resultIndex].Size = actualSize
+			}
 		}
+		resultIndex++
 	}
 	if parsed.ResponseFormat == "url" {
 		for i, item := range gjson.GetBytes(body, "data").Array() {

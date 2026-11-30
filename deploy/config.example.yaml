@@ -561,6 +561,40 @@ gateway:
     # Max image requests waiting in this process when overflow_mode=wait, 0=unlimited
     # wait 模式当前进程允许排队等待的图片请求数，0=不限制
     max_waiting_requests: 100
+  # OpenAI Files API (/v1/files). Files are stored in Postgres and inlined into
+  # Responses / Chat Completions requests that reference a file_id.
+  # OpenAI Files API（/v1/files）：文件存放在 Postgres，请求里引用 file_id 时由网关内联。
+  openai_files:
+    # Enable /v1/files and file_id inlining
+    # 是否启用 /v1/files 与 file_id 内联
+    enabled: true
+    # Max bytes per uploaded file (must be less than max_body_size)
+    # 单个上传文件的最大字节数（须小于 max_body_size）
+    max_file_bytes: 33554432
+    # Interval for deleting expired files (minutes)
+    # 清理过期文件的间隔（分钟）
+    cleanup_interval_minutes: 30
+  # Stateless-upstream continuation for POST /v1/responses with previous_response_id.
+  # ChatGPT OAuth, Chat Completions providers and stateless native Responses keep no
+  # server-side state, so the gateway stores each turn and expands the chain into input.
+  # 无状态上游（ChatGPT OAuth、Chat Completions 供应商等）的 previous_response_id 续接：
+  # 网关保存每轮输入输出，并在续接时展开为完整 input。
+  openai_response_state:
+    # Record turns and expand previous_response_id locally
+    # 是否记录轮次并在本地展开 previous_response_id
+    enabled: true
+    # Retention of a stored turn, counted from its creation
+    # 轮次保留时长（自创建起算）
+    ttl: 168h
+    # Interval for deleting expired turns
+    # 清理过期轮次的间隔
+    cleanup_interval: 1h
+    # Max bytes of one turn (input + output); larger turns are not stored
+    # 单轮（input+output）最大字节数，超出则不保存
+    max_record_bytes: 8388608
+    # Max turns walked back when expanding a chain
+    # 展开时最多回溯的轮数
+    max_chain_depth: 256
   # SSE max line size in bytes (default: 500 MiB, including large inline 4K images)
   # SSE 单行最大字节数（默认 500 MiB，兼容含大尺寸 4K 图片的响应）
   max_line_size: 524288000

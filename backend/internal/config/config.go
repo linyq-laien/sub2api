@@ -1047,6 +1047,31 @@ const (
 	ImageConcurrencyOverflowModeWait   = "wait"
 )
 
+// GatewayOpenAIFilesConfig 控制 /v1/files 上传存储。
+type GatewayOpenAIFilesConfig struct {
+	// Enabled: 是否启用 Files API 与 file_id 内联；false 时 /v1/files 返回 404。
+	Enabled bool `mapstructure:"enabled"`
+	// MaxFileBytes: 单个上传文件的最大字节数（默认 32 MiB，须小于 gateway.max_body_size）。
+	MaxFileBytes int64 `mapstructure:"max_file_bytes"`
+	// CleanupIntervalMinutes: 清理已过期文件的间隔（分钟）。
+	CleanupIntervalMinutes int `mapstructure:"cleanup_interval_minutes"`
+}
+
+// GatewayOpenAIResponseStateConfig 控制 HTTP /v1/responses 的 previous_response_id 本地续接。
+// ChatGPT OAuth、Chat Completions 供应商等上游不保存响应状态，网关自行保存轮次并展开为 input。
+type GatewayOpenAIResponseStateConfig struct {
+	// Enabled: 是否记录响应轮次并展开 previous_response_id（仍需注入仓储才会生效）。
+	Enabled bool `mapstructure:"enabled"`
+	// TTL: 轮次保留时长（默认 7 天，自创建起算）。
+	TTL time.Duration `mapstructure:"ttl"`
+	// CleanupInterval: 清理过期轮次的间隔。
+	CleanupInterval time.Duration `mapstructure:"cleanup_interval"`
+	// MaxRecordBytes: 单轮（input+output）最大字节数，超出则不保存。
+	MaxRecordBytes int64 `mapstructure:"max_record_bytes"`
+	// MaxChainDepth: 展开时允许回溯的最大轮数；更长的链视为不可续接。
+	MaxChainDepth int `mapstructure:"max_chain_depth"`
+}
+
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
 	// MinOutputTokens is the minimum max_output_tokens used when
@@ -1132,6 +1157,10 @@ type GatewayConfig struct {
 	OpenAIProxyStreamCircuit GatewayOpenAIProxyStreamCircuitConfig `mapstructure:"openai_proxy_stream_circuit"`
 	// ImageConcurrency: 图片生成独立并发限制配置（默认关闭）
 	ImageConcurrency ImageConcurrencyConfig `mapstructure:"image_concurrency"`
+	// OpenAIFiles: OpenAI Files API（/v1/files）配置，文件存放于 Postgres。
+	OpenAIFiles GatewayOpenAIFilesConfig `mapstructure:"openai_files"`
+	// OpenAIResponseState: 为无服务端状态的上游保存 Responses 对话轮次，用于 previous_response_id 展开。
+	OpenAIResponseState GatewayOpenAIResponseStateConfig `mapstructure:"openai_response_state"`
 
 	// HTTP 上游连接池配置（性能优化：支持高并发场景调优）
 	// MaxIdleConns: 所有主机的最大空闲连接总数
@@ -2623,6 +2652,14 @@ func setDefaults() {
 	viper.SetDefault("gateway.image_concurrency.overflow_mode", ImageConcurrencyOverflowModeReject)
 	viper.SetDefault("gateway.image_concurrency.wait_timeout_seconds", 30)
 	viper.SetDefault("gateway.image_concurrency.max_waiting_requests", 100)
+	viper.SetDefault("gateway.openai_files.enabled", true)
+	viper.SetDefault("gateway.openai_files.max_file_bytes", int64(32*1024*1024))
+	viper.SetDefault("gateway.openai_files.cleanup_interval_minutes", 30)
+	viper.SetDefault("gateway.openai_response_state.enabled", true)
+	viper.SetDefault("gateway.openai_response_state.ttl", 7*24*time.Hour)
+	viper.SetDefault("gateway.openai_response_state.cleanup_interval", time.Hour)
+	viper.SetDefault("gateway.openai_response_state.max_record_bytes", int64(8*1024*1024))
+	viper.SetDefault("gateway.openai_response_state.max_chain_depth", 256)
 	viper.SetDefault("gateway.antigravity_gemini_omit_include_thoughts", false)
 	viper.SetDefault("gateway.antigravity_fallback_cooldown_minutes", 1)
 	viper.SetDefault("gateway.antigravity_extra_retries", 10)
@@ -3528,6 +3565,33 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.ImageConcurrency.MaxWaitingRequests < 0 {
 		return fmt.Errorf("gateway.image_concurrency.max_waiting_requests must be non-negative")
+	}
+	if c.Gateway.OpenAIFiles.Enabled {
+		if c.Gateway.OpenAIFiles.MaxFileBytes <= 0 {
+			return fmt.Errorf("gateway.openai_files.max_file_bytes must be positive")
+		}
+		// A multipart upload carries the file plus a few hundred bytes of framing,
+		// so the ingress limit must be strictly larger than the file limit.
+		if c.Gateway.OpenAIFiles.MaxFileBytes >= c.Gateway.MaxBodySize {
+			return fmt.Errorf("gateway.openai_files.max_file_bytes must be less than gateway.max_body_size")
+		}
+		if c.Gateway.OpenAIFiles.CleanupIntervalMinutes <= 0 {
+			return fmt.Errorf("gateway.openai_files.cleanup_interval_minutes must be positive")
+		}
+	}
+	if c.Gateway.OpenAIResponseState.Enabled {
+		if c.Gateway.OpenAIResponseState.TTL <= 0 {
+			return fmt.Errorf("gateway.openai_response_state.ttl must be positive")
+		}
+		if c.Gateway.OpenAIResponseState.CleanupInterval <= 0 {
+			return fmt.Errorf("gateway.openai_response_state.cleanup_interval must be positive")
+		}
+		if c.Gateway.OpenAIResponseState.MaxRecordBytes <= 0 {
+			return fmt.Errorf("gateway.openai_response_state.max_record_bytes must be positive")
+		}
+		if c.Gateway.OpenAIResponseState.MaxChainDepth <= 0 {
+			return fmt.Errorf("gateway.openai_response_state.max_chain_depth must be positive")
+		}
 	}
 	if c.Gateway.MaxIdleConns <= 0 {
 		return fmt.Errorf("gateway.max_idle_conns must be positive")

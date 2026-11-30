@@ -467,6 +467,10 @@ type OpenAIGatewayService struct {
 	userGroupRateResolver *userGroupRateResolver
 	httpUpstream          HTTPUpstream
 	pluginManager         *PluginManager
+	// openAIFiles 为 nil 时关闭 /v1/files 与 file_id 内联（见 openai_files.go）。
+	openAIFiles *OpenAIFileService
+	// responseStateRepo 为 nil 时关闭本地 previous_response_id 续接（见 openai_response_state.go）。
+	responseStateRepo     OpenAIResponseStateRepository
 	deferredService       *DeferredService
 	openAITokenProvider   *OpenAITokenProvider
 	grokTokenProvider     *GrokTokenProvider

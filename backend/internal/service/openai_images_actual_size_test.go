@@ -39,14 +39,17 @@ func TestDetectOpenAIImageResultSize(t *testing.T) {
 	require.Empty(t, detectOpenAIImageResultSize("not-image-data"))
 }
 
-func TestOpenAIGatewayServiceForwardImages_OAuthUsesDecodedOutputDimensions(t *testing.T) {
-	run := runOpenAIOAuthImageActualSizeTest(t, false)
+// An upstream image smaller than requested is never enlarged: upscaling would
+// fabricate detail and raise the billed tier above what upstream produced.
+func TestOpenAIGatewayServiceForwardImages_OAuthKeepsSmallerOutputThanRequested(t *testing.T) {
+	run := runOpenAIOAuthImageActualSizeTest(t, false, "3840x2160", 1672, 941)
 
 	require.Equal(t, "3840x2160", gjson.GetBytes(run.upstream.lastBody, "tools.0.size").String())
 	require.Equal(t, "low", gjson.GetBytes(run.upstream.lastBody, "tools.0.quality").String())
 	require.Equal(t, "1672x941", gjson.Get(run.recorder.Body.String(), "size").String())
 	require.Equal(t, "auto", gjson.Get(run.recorder.Body.String(), "quality").String())
 	require.Equal(t, []string{"1672x941"}, run.result.ImageOutputSizes)
+	require.Equal(t, "1672x941", openAIImageTestDecodedSize(t, gjson.Get(run.recorder.Body.String(), "data.0.b64_json").String()))
 
 	ApplyOpenAIImageBillingResolution(run.result)
 	require.Equal(t, ImageBillingSize2K, run.result.ImageSize)
@@ -54,15 +57,35 @@ func TestOpenAIGatewayServiceForwardImages_OAuthUsesDecodedOutputDimensions(t *t
 	require.Equal(t, ImageSizeSourceOutput, run.result.ImageSizeSource)
 }
 
-func TestOpenAIGatewayServiceForwardImages_OAuthStreamingUsesDecodedOutputDimensions(t *testing.T) {
-	run := runOpenAIOAuthImageActualSizeTest(t, true)
+func TestOpenAIGatewayServiceForwardImages_OAuthStreamingKeepsSmallerOutputThanRequested(t *testing.T) {
+	run := runOpenAIOAuthImageActualSizeTest(t, true, "3840x2160", 1672, 941)
 
 	events := parseOpenAIImageTestSSEEvents(run.recorder.Body.String())
 	completed, ok := findOpenAIImageTestSSEEvent(events, "image_generation.completed")
 	require.True(t, ok)
 	require.Equal(t, "1672x941", gjson.Get(completed.Data, "size").String())
 	require.Equal(t, "auto", gjson.Get(completed.Data, "quality").String())
+	require.Equal(t, "1672x941", openAIImageTestDecodedSize(t, gjson.Get(completed.Data, "b64_json").String()))
 	require.Equal(t, []string{"1672x941"}, run.result.ImageOutputSizes)
+}
+
+func TestOpenAIGatewayServiceForwardImages_OAuthPadsMismatchedAspectToRequestedSize(t *testing.T) {
+	run := runOpenAIOAuthImageActualSizeTest(t, false, "1024x1024", 1536, 1024)
+
+	require.Equal(t, "1024x1024", gjson.Get(run.recorder.Body.String(), "size").String())
+	require.Equal(t, "1024x1024", openAIImageTestDecodedSize(t, gjson.Get(run.recorder.Body.String(), "data.0.b64_json").String()))
+	require.Equal(t, []string{"1024x1024"}, run.result.ImageOutputSizes)
+}
+
+func TestOpenAIGatewayServiceForwardImages_OAuthStreamingPadsMismatchedAspectToRequestedSize(t *testing.T) {
+	run := runOpenAIOAuthImageActualSizeTest(t, true, "1024x1024", 1536, 1024)
+
+	events := parseOpenAIImageTestSSEEvents(run.recorder.Body.String())
+	completed, ok := findOpenAIImageTestSSEEvent(events, "image_generation.completed")
+	require.True(t, ok)
+	require.Equal(t, "1024x1024", gjson.Get(completed.Data, "size").String())
+	require.Equal(t, "1024x1024", openAIImageTestDecodedSize(t, gjson.Get(completed.Data, "b64_json").String()))
+	require.Equal(t, []string{"1024x1024"}, run.result.ImageOutputSizes)
 }
 
 type openAIOAuthImageActualSizeTestRun struct {
@@ -71,10 +94,10 @@ type openAIOAuthImageActualSizeTestRun struct {
 	upstream *httpUpstreamRecorder
 }
 
-func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool) openAIOAuthImageActualSizeTestRun {
+func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool, requestSize string, upstreamWidth, upstreamHeight int) openAIOAuthImageActualSizeTestRun {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	body := []byte(fmt.Sprintf(`{"model":"gpt-image-1","prompt":"draw a test chart","size":"3840x2160","quality":"low","output_format":"png","stream":%t}`, stream))
+	body := []byte(fmt.Sprintf(`{"model":"gpt-image-1","prompt":"draw a test chart","size":%q,"quality":"low","output_format":"png","stream":%t}`, requestSize, stream))
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -82,7 +105,7 @@ func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool) openAIOAuthIma
 	c.Request = req
 	c.Set("api_key", &APIKey{ID: 42})
 
-	encoded := encodeOpenAIImageTestPNG(t, 1672, 941)
+	encoded := encodeOpenAIImageTestPNG(t, upstreamWidth, upstreamHeight)
 	upstreamBody := fmt.Sprintf(
 		"data: {\"type\":\"response.created\",\"response\":{\"created_at\":1710000000,\"tools\":[{\"type\":\"image_generation\",\"model\":\"gpt-image-1\",\"size\":\"auto\",\"quality\":\"auto\",\"output_format\":\"png\"}]}}\n\n"+
 			"data: {\"type\":\"response.completed\",\"response\":{\"created_at\":1710000000,\"tools\":[{\"type\":\"image_generation\",\"model\":\"gpt-image-1\",\"size\":\"auto\",\"quality\":\"auto\",\"output_format\":\"png\"}],\"output\":[{\"id\":\"ig_actual_size\",\"type\":\"image_generation_call\",\"result\":%q}]}}\n\n"+
@@ -115,6 +138,13 @@ func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool) openAIOAuthIma
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	return openAIOAuthImageActualSizeTestRun{result: result, recorder: rec, upstream: upstream}
+}
+
+func openAIImageTestDecodedSize(t *testing.T, encoded string) string {
+	t.Helper()
+	size := detectOpenAIImageResultSize(encoded)
+	require.NotEmpty(t, size)
+	return size
 }
 
 func encodeOpenAIImageTestPNG(t *testing.T, width, height int) string {

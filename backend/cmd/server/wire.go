@@ -107,6 +107,8 @@ func provideCleanup(
 	geminiCachedContent *service.GeminiCachedContentService,
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
+	openAIResponseStateCleanup *service.OpenAIResponseStateCleanupService,
+	openAIFileCleanup *service.OpenAIFileCleanupService,
 	pricing *service.PricingService,
 	emailQueue *service.EmailQueueService,
 	billingCache *service.BillingCacheService,
@@ -269,6 +271,18 @@ func provideCleanup(
 			{"BatchImageCleanupService", func() error {
 				if batchImageCleanup != nil {
 					batchImageCleanup.Stop()
+				}
+				return nil
+			}},
+			{"OpenAIResponseStateCleanupService", func() error {
+				if openAIResponseStateCleanup != nil {
+					openAIResponseStateCleanup.Stop()
+				}
+				return nil
+			}},
+			{"OpenAIFileCleanupService", func() error {
+				if openAIFileCleanup != nil {
+					openAIFileCleanup.Stop()
 				}
 				return nil
 			}},

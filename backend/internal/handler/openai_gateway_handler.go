@@ -526,6 +526,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 	previousResponseID := strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String())
+	stateGroupID := int64(0)
+	if apiKey.GroupID != nil {
+		stateGroupID = *apiKey.GroupID
+	}
+	// clientBody is the request before any local continuation expansion; the
+	// recorded turn stores only its own input.
+	clientBody := body
+	// continuationExpanded: previous_response_id was replaced by the locally
+	// stored conversation, so the request no longer depends on upstream state.
+	continuationExpanded := false
 	if previousResponseID != "" {
 		previousResponseIDKind := service.ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
 		reqLog = reqLog.With(
@@ -540,29 +550,62 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id must be a response.id (resp_*), not a message id")
 			return
 		}
-		groupID := int64(0)
-		if apiKey.GroupID != nil {
-			groupID = *apiKey.GroupID
-		}
-		owned, ownershipErr := h.gatewayService.ValidateOpenAIHTTPResponseOwner(
+		expandedBody, expanded, expandErr := h.gatewayService.ExpandOpenAIResponseContinuation(
 			c.Request.Context(),
-			groupID,
+			stateGroupID,
 			previousResponseID,
 			subject.UserID,
 			apiKey.ID,
+			body,
 		)
-		if ownershipErr != nil {
-			reqLog.Warn("openai.previous_response_owner_lookup_failed", zap.Error(ownershipErr))
-		}
-		if !owned {
-			reqLog.Warn("openai.request_validation_failed", zap.String("reason", "previous_response_owner_mismatch"))
-			// Missing and foreign IDs share one message so the check is not an
-			// existence oracle. Chat Completions upstreams never store response
-			// state, so their IDs always land here; the message names that case.
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", previousResponseIDUnavailableMessage)
+		if errors.Is(expandErr, service.ErrOpenAIResponseChainTooLarge) {
+			reqLog.Warn("openai.request_validation_failed", zap.String("reason", "previous_response_chain_too_large"))
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "The conversation referenced by previous_response_id is too large to continue; start a new conversation")
 			return
 		}
+		if expandErr != nil {
+			reqLog.Warn("openai.previous_response_expand_failed", zap.Error(expandErr))
+		}
+		if expanded {
+			body = expandedBody
+			continuationExpanded = true
+			reqLog.Debug("openai.previous_response_expanded_from_local_state")
+		} else {
+			owned, ownershipErr := h.gatewayService.ValidateOpenAIHTTPResponseOwner(
+				c.Request.Context(),
+				stateGroupID,
+				previousResponseID,
+				subject.UserID,
+				apiKey.ID,
+			)
+			if ownershipErr != nil {
+				reqLog.Warn("openai.previous_response_owner_lookup_failed", zap.Error(ownershipErr))
+			}
+			if !owned {
+				reqLog.Warn("openai.request_validation_failed", zap.String("reason", "previous_response_owner_mismatch"))
+				// Missing and foreign IDs share one message so the check is not an
+				// existence oracle. Chat Completions upstreams never store response
+				// state, so their IDs always land here; the message names that case.
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", previousResponseIDUnavailableMessage)
+				return
+			}
+		}
 	}
+	// Record this turn so a later previous_response_id can be expanded locally.
+	// Only the bare /v1/responses path: compact subpaths and native compaction
+	// responses are not conversation turns.
+	var stateCapture *service.OpenAIResponseStateCapture
+	if isBareOpenAIResponsesPath(c) && !legacyCompact && !nativeV2 {
+		stateCapture = h.gatewayService.BeginOpenAIResponseStateCapture(
+			c, stateGroupID, subject.UserID, apiKey.ID, previousResponseID, reqModel, clientBody,
+		)
+	}
+	// Inline owned file_id references so no upstream sees an id it cannot resolve.
+	inlinedBody, inlineOK := h.inlineOpenAIFileRefs(c, subject.UserID, body)
+	if !inlineOK {
+		return
+	}
+	body = inlinedBody
 	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 
 	setOpsRequestContext(c, reqModel, reqStream)
@@ -776,7 +819,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
-		if previousResponseID != "" && requestPlatform == service.PlatformOpenAI && !account.IsOpenAIApiKey() {
+		if previousResponseID != "" && !continuationExpanded && requestPlatform == service.PlatformOpenAI && !account.IsOpenAIApiKey() {
 			// The public Responses HTTP API supports previous_response_id on API-key
 			// accounts. OAuth/SetupToken upstreams do not, so keep searching instead
 			// of silently deleting continuation state from a mixed account pool.
@@ -1035,6 +1078,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
+		}
+
+		if err == nil {
+			stateCapture.Commit(account)
 		}
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
@@ -3669,7 +3716,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
-	if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason {
+	if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason || failoverErr.Reason == service.OpenAIFileInputsUnsupportedReason {
 		// No upstream request was sent for this local capability mismatch. Keep
 		// the original client error without attributing it to upstream health.
 		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)

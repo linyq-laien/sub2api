@@ -46,8 +46,26 @@ func TestResolveImageBillingSize(t *testing.T) {
 		wantBreakdown map[string]int
 	}{
 		{
-			name:          "output wins over input",
+			name:          "larger output is capped at the requested tier",
 			inputSize:     "1024x1024",
+			outputSizes:   []string{"1536x1024"},
+			wantBilling:   "1K",
+			wantOutput:    "1536x1024",
+			wantSource:    ImageSizeSourceInput,
+			wantBreakdown: map[string]int{"2K": 1},
+		},
+		{
+			name:          "smaller output bills as produced",
+			inputSize:     "3840x2160",
+			outputSizes:   []string{"1672x941"},
+			wantBilling:   "2K",
+			wantOutput:    "1672x941",
+			wantSource:    ImageSizeSourceOutput,
+			wantBreakdown: map[string]int{"2K": 1},
+		},
+		{
+			name:          "output decides when input names no tier",
+			inputSize:     "auto",
 			outputSizes:   []string{"3840x2160"},
 			wantBilling:   "4K",
 			wantOutput:    "3840x2160",
@@ -80,12 +98,21 @@ func TestResolveImageBillingSize(t *testing.T) {
 		},
 		{
 			name:          "mixed output chooses highest tier",
-			inputSize:     "1024x1024",
+			inputSize:     "",
 			outputSizes:   []string{"1024x1024", "3840x2160", "1280x720"},
 			wantBilling:   "4K",
 			wantOutput:    "1024x1024",
 			wantSource:    ImageSizeSourceOutput,
 			wantBreakdown: map[string]int{"1K": 1, "2K": 1, "4K": 1},
+		},
+		{
+			name:          "mixed output above the requested tier is capped",
+			inputSize:     "2048x1152",
+			outputSizes:   []string{"1024x1024", "3840x2160"},
+			wantBilling:   "2K",
+			wantOutput:    "1024x1024",
+			wantSource:    ImageSizeSourceInput,
+			wantBreakdown: map[string]int{"1K": 1, "4K": 1},
 		},
 		{
 			name:        "unparseable output falls back to parseable input",
