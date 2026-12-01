@@ -1143,9 +1143,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		fallbackBytes = 0
 		if direct != nil && strings.HasSuffix(gjson.GetBytes(dataBytes, "type").String(), ".completed") {
 			if encoded := gjson.GetBytes(dataBytes, "b64_json").String(); encoded != "" {
-				encoded, size := enforceOpenAIImageResultSize(encoded, newOpenAIImageResizeSpec(direct))
-				if size != "" {
-					dataBytes, _ = sjson.SetBytes(dataBytes, "b64_json", encoded)
+				if size := detectOpenAIImageResultSize(encoded); size != "" {
 					dataBytes, _ = sjson.SetBytes(dataBytes, "size", size)
 				}
 			}

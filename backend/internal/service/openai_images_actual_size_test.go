@@ -39,8 +39,8 @@ func TestDetectOpenAIImageResultSize(t *testing.T) {
 	require.Empty(t, detectOpenAIImageResultSize("not-image-data"))
 }
 
-// An upstream image smaller than requested is never enlarged: upscaling would
-// fabricate detail and raise the billed tier above what upstream produced.
+// Upstream bytes are forwarded verbatim whatever size was requested: a smaller
+// image is never enlarged and billing sees the real output dimensions.
 func TestOpenAIGatewayServiceForwardImages_OAuthKeepsSmallerOutputThanRequested(t *testing.T) {
 	run := runOpenAIOAuthImageActualSizeTest(t, false, "3840x2160", 1672, 941)
 
@@ -49,7 +49,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthKeepsSmallerOutputThanRequested(
 	require.Equal(t, "1672x941", gjson.Get(run.recorder.Body.String(), "size").String())
 	require.Equal(t, "auto", gjson.Get(run.recorder.Body.String(), "quality").String())
 	require.Equal(t, []string{"1672x941"}, run.result.ImageOutputSizes)
-	require.Equal(t, "1672x941", openAIImageTestDecodedSize(t, gjson.Get(run.recorder.Body.String(), "data.0.b64_json").String()))
+	require.Equal(t, run.encoded, gjson.Get(run.recorder.Body.String(), "data.0.b64_json").String())
 
 	ApplyOpenAIImageBillingResolution(run.result)
 	require.Equal(t, ImageBillingSize2K, run.result.ImageSize)
@@ -65,33 +65,60 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingKeepsSmallerOutputThanR
 	require.True(t, ok)
 	require.Equal(t, "1672x941", gjson.Get(completed.Data, "size").String())
 	require.Equal(t, "auto", gjson.Get(completed.Data, "quality").String())
-	require.Equal(t, "1672x941", openAIImageTestDecodedSize(t, gjson.Get(completed.Data, "b64_json").String()))
+	require.Equal(t, run.encoded, gjson.Get(completed.Data, "b64_json").String())
 	require.Equal(t, []string{"1672x941"}, run.result.ImageOutputSizes)
 }
 
-func TestOpenAIGatewayServiceForwardImages_OAuthPadsMismatchedAspectToRequestedSize(t *testing.T) {
+func TestOpenAIGatewayServiceForwardImages_OAuthKeepsMismatchedAspectOriginalBytes(t *testing.T) {
 	run := runOpenAIOAuthImageActualSizeTest(t, false, "1024x1024", 1536, 1024)
 
-	require.Equal(t, "1024x1024", gjson.Get(run.recorder.Body.String(), "size").String())
-	require.Equal(t, "1024x1024", openAIImageTestDecodedSize(t, gjson.Get(run.recorder.Body.String(), "data.0.b64_json").String()))
-	require.Equal(t, []string{"1024x1024"}, run.result.ImageOutputSizes)
+	require.Equal(t, "1536x1024", gjson.Get(run.recorder.Body.String(), "size").String())
+	require.Equal(t, run.encoded, gjson.Get(run.recorder.Body.String(), "data.0.b64_json").String())
+	require.Equal(t, []string{"1536x1024"}, run.result.ImageOutputSizes)
 }
 
-func TestOpenAIGatewayServiceForwardImages_OAuthStreamingPadsMismatchedAspectToRequestedSize(t *testing.T) {
+func TestOpenAIGatewayServiceForwardImages_OAuthStreamingKeepsMismatchedAspectOriginalBytes(t *testing.T) {
 	run := runOpenAIOAuthImageActualSizeTest(t, true, "1024x1024", 1536, 1024)
 
 	events := parseOpenAIImageTestSSEEvents(run.recorder.Body.String())
 	completed, ok := findOpenAIImageTestSSEEvent(events, "image_generation.completed")
 	require.True(t, ok)
-	require.Equal(t, "1024x1024", gjson.Get(completed.Data, "size").String())
-	require.Equal(t, "1024x1024", openAIImageTestDecodedSize(t, gjson.Get(completed.Data, "b64_json").String()))
-	require.Equal(t, []string{"1024x1024"}, run.result.ImageOutputSizes)
+	require.Equal(t, "1536x1024", gjson.Get(completed.Data, "size").String())
+	require.Equal(t, run.encoded, gjson.Get(completed.Data, "b64_json").String())
+	require.Equal(t, []string{"1536x1024"}, run.result.ImageOutputSizes)
+}
+
+// Larger originals retain their dimensions; billing remains capped at the requested tier.
+func TestOpenAIGatewayServiceForwardImages_OAuthKeepsLargerOutputThanRequested(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		run := runOpenAIOAuthImageActualSizeTest(t, stream, "1024x1024", 2048, 2048)
+
+		body := run.recorder.Body.String()
+		var encoded string
+		if stream {
+			events := parseOpenAIImageTestSSEEvents(body)
+			completed, ok := findOpenAIImageTestSSEEvent(events, "image_generation.completed")
+			require.True(t, ok)
+			body = completed.Data
+			encoded = gjson.Get(body, "b64_json").String()
+		} else {
+			encoded = gjson.Get(body, "data.0.b64_json").String()
+		}
+		require.Equal(t, "2048x2048", gjson.Get(body, "size").String())
+		require.Equal(t, run.encoded, encoded)
+		require.Equal(t, []string{"2048x2048"}, run.result.ImageOutputSizes)
+
+		ApplyOpenAIImageBillingResolution(run.result)
+		require.Equal(t, "2048x2048", run.result.ImageOutputSize)
+		require.Equal(t, ImageSizeSourceInput, run.result.ImageSizeSource)
+	}
 }
 
 type openAIOAuthImageActualSizeTestRun struct {
 	result   *OpenAIForwardResult
 	recorder *httptest.ResponseRecorder
 	upstream *httpUpstreamRecorder
+	encoded  string
 }
 
 func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool, requestSize string, upstreamWidth, upstreamHeight int) openAIOAuthImageActualSizeTestRun {
@@ -137,7 +164,7 @@ func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool, requestSize st
 	result, err := svc.ForwardImages(context.Background(), c, account, body, parsed, "")
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	return openAIOAuthImageActualSizeTestRun{result: result, recorder: rec, upstream: upstream}
+	return openAIOAuthImageActualSizeTestRun{result: result, recorder: rec, upstream: upstream, encoded: encoded}
 }
 
 func openAIImageTestDecodedSize(t *testing.T, encoded string) string {

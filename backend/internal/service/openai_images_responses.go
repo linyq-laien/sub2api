@@ -1407,13 +1407,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 	if strings.TrimSpace(firstMeta.Model) == "" {
 		firstMeta.Model = strings.TrimSpace(fallbackModel)
 	}
-	if resizeSpec := openAIImageResizeSpecFromContext(c); resizeSpec != nil {
-		resizeOpenAIResponsesImageResults(results, resizeSpec)
-		if size := strings.TrimSpace(results[0].Size); size != "" {
-			firstMeta.Size = size
-		}
-	}
-
 	responseBody, err := buildOpenAIImagesAPIResponse(results, createdAt, usageRaw, firstMeta, responseFormat)
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
@@ -1558,7 +1551,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				appendOpenAIResponsesImageResultDedup(&finalResults, finalSeen, "", img)
 			}
 			reconcileOpenAIResponsesImageResultSizes(finalResults, nil)
-			resizeOpenAIResponsesImageResults(finalResults, openAIImageResizeSpecFromContext(c))
 			if len(finalResults) == 0 {
 				textFallbackErr := openAIImagesTextFallbackErrorForText(fallbackText.String())
 				if textFallbackErr == nil {
@@ -1638,7 +1630,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				mergeOpenAIResponsesImageMeta(&finalResults[i], streamMeta)
 			}
 			reconcileOpenAIResponsesImageResultSizes(finalResults, nil)
-			resizeOpenAIResponsesImageResults(finalResults, openAIImageResizeSpecFromContext(c))
 			for _, img := range finalResults {
 				key := openAIResponsesImageResultKey("", img)
 				if _, exists := emitted[key]; exists {
@@ -1989,7 +1980,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	// 与 handleOpenAIImagesOAuthResponseError 的比较端同口径：排除非流式 JSON
 	// keepalive 心跳字节，避免 failover 第 2 轮起把上一轮心跳残留误判为已写响应。
 	writerSizeBeforeResponse := OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
-	setOpenAIImageResizeSpec(c, parsed)
 	if parsed.Stream {
 		if direct {
 			usage, imageCount, imageOutputSizes, firstTokenMs, err = s.handleOpenAIImagesStreamingResponse(resp, c, startTime, parsed)
