@@ -57,8 +57,13 @@ type OpenAIResponseStateRecord struct {
 	InputItems json.RawMessage
 	// OutputItems is the client-facing output of the response, a JSON array.
 	OutputItems json.RawMessage
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
+	// ResponseObject is the client-facing final Response object, served by
+	// GET /v1/responses/{id}. Empty when it was not stored (turns recorded
+	// before it existed, or an object above the record size limit); such a turn
+	// still continues but cannot be retrieved.
+	ResponseObject json.RawMessage
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
 }
 
 // OpenAIResponseStateRepository persists conversation turns.
@@ -70,6 +75,11 @@ type OpenAIResponseStateRepository interface {
 	// It stops at the first missing or expired ancestor, so a returned root with a
 	// non-empty ParentResponseID means the chain is incomplete.
 	GetChain(ctx context.Context, groupID int64, responseID string, maxDepth int) ([]OpenAIResponseStateRecord, error)
+	// GetResponseObject returns the stored final Response object of one
+	// non-expired turn owned by the caller (same ownership rule as Delete), or
+	// nil when there is none: missing, expired, foreign, or recorded without an
+	// object.
+	GetResponseObject(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64) (json.RawMessage, error)
 	// Delete removes one turn owned by the caller and reports whether it existed.
 	// Ownership follows ValidateOpenAIHTTPResponseOwner: same user, or same API
 	// key when the stored user is unknown.
@@ -238,6 +248,22 @@ func appendOpenAIResponseItems(buf *bytes.Buffer, items json.RawMessage) {
 	})
 }
 
+// GetOpenAIResponseObject returns the stored final Response object of a turn
+// owned by the caller. found=false covers every case the caller must not tell
+// apart: feature off, unknown owner, missing, expired, foreign owner, and a turn
+// recorded without an object.
+func (s *OpenAIGatewayService) GetOpenAIResponseObject(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64) (json.RawMessage, bool, error) {
+	responseID = strings.TrimSpace(responseID)
+	if _, enabled := s.openAIResponseStateSettings(); !enabled || responseID == "" || userID <= 0 || apiKeyID <= 0 {
+		return nil, false, nil
+	}
+	object, err := s.responseStateRepo.GetResponseObject(ctx, groupID, responseID, userID, apiKeyID)
+	if err != nil {
+		return nil, false, err
+	}
+	return object, len(object) > 0, nil
+}
+
 // DeleteOpenAIResponseState removes a locally stored turn owned by the caller.
 func (s *OpenAIGatewayService) DeleteOpenAIResponseState(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64) (bool, error) {
 	if _, enabled := s.openAIResponseStateSettings(); !enabled || userID <= 0 || apiKeyID <= 0 {
@@ -306,13 +332,16 @@ func (capture *OpenAIResponseStateCapture) Commit(account *Account) {
 	if status := capture.writer.Status(); status < http.StatusOK || status >= http.StatusMultipleChoices {
 		return
 	}
-	responseID, output, ok := capture.writer.result()
+	responseID, output, object, ok := capture.writer.result()
 	if !ok || int64(len(capture.record.InputItems))+int64(len(output)) > capture.settings.maxRecordBytes {
 		return
 	}
 	record := capture.record
 	record.ResponseID = responseID
 	record.OutputItems = output
+	if int64(len(object)) <= capture.settings.maxRecordBytes {
+		record.ResponseObject = object
+	}
 	record.CreatedAt = time.Now()
 	record.ExpiresAt = record.CreatedAt.Add(capture.settings.ttl)
 	ctx := context.Background()
@@ -363,6 +392,8 @@ type openAIResponseStateWriter struct {
 	completedID string
 	// completedOutput is response.output of the terminal event when non-empty.
 	completedOutput json.RawMessage
+	// completedResponse is the response object of the terminal event.
+	completedResponse json.RawMessage
 }
 
 type openAIResponseStateItem struct {
@@ -440,7 +471,7 @@ func (w *openAIResponseStateWriter) observe(p []byte) {
 
 func (w *openAIResponseStateWriter) drop() {
 	w.disabled = true
-	w.body, w.line, w.items, w.completedOutput = nil, nil, nil, nil
+	w.body, w.line, w.items, w.completedOutput, w.completedResponse = nil, nil, nil, nil, nil
 }
 
 func (w *openAIResponseStateWriter) handleLine(line []byte) {
@@ -480,36 +511,40 @@ func (w *openAIResponseStateWriter) handleLine(line []byte) {
 		if output := response.Get("output"); output.IsArray() && len(output.Array()) > 0 {
 			w.completedOutput = json.RawMessage(output.Raw)
 		}
+		w.completedResponse = json.RawMessage(response.Raw)
 	}
 }
 
-// result returns the id and output items of a completed response.
-func (w *openAIResponseStateWriter) result() (string, json.RawMessage, bool) {
+// result returns the id, output items and final Response object of a completed
+// response. The object's output is filled from the collected items when the
+// terminal event carried none (ChatGPT backend behaviour).
+func (w *openAIResponseStateWriter) result() (id string, output, object json.RawMessage, ok bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.disabled || !w.started {
-		return "", nil, false
+		return "", nil, nil, false
 	}
 	if !w.sse {
 		if !gjson.ValidBytes(w.body) {
-			return "", nil, false
+			return "", nil, nil, false
 		}
 		root := gjson.ParseBytes(w.body)
 		if status := root.Get("status"); status.Exists() && status.String() != "completed" {
-			return "", nil, false
+			return "", nil, nil, false
 		}
 		id := strings.TrimSpace(root.Get("id").String())
-		output := root.Get("output")
-		if id == "" || !output.IsArray() {
-			return "", nil, false
+		out := root.Get("output")
+		if id == "" || !out.IsArray() {
+			return "", nil, nil, false
 		}
-		return id, json.RawMessage(output.Raw), true
+		return id, json.RawMessage(out.Raw), json.RawMessage(bytes.TrimSpace(w.body)), true
 	}
 	if !w.completed || w.completedID == "" {
-		return "", nil, false
+		return "", nil, nil, false
 	}
+	object = w.completedResponse
 	if len(w.completedOutput) > 0 {
-		return w.completedID, w.completedOutput, true
+		return w.completedID, w.completedOutput, object, true
 	}
 	sort.SliceStable(w.items, func(i, j int) bool { return w.items[i].index < w.items[j].index })
 	var out bytes.Buffer
@@ -521,7 +556,12 @@ func (w *openAIResponseStateWriter) result() (string, json.RawMessage, bool) {
 		out.Write(item.raw)
 	}
 	out.WriteByte(']')
-	return w.completedID, out.Bytes(), true
+	if filled, err := sjson.SetRawBytes(object, "output", out.Bytes()); err == nil {
+		object = filled
+	} else {
+		object = nil
+	}
+	return w.completedID, out.Bytes(), object, true
 }
 
 // OpenAIResponseStateCleanupService periodically deletes expired turns.

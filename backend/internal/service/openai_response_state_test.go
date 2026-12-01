@@ -53,6 +53,16 @@ func (r *fakeOpenAIResponseStateRepo) GetChain(_ context.Context, groupID int64,
 	return chain, nil
 }
 
+func (r *fakeOpenAIResponseStateRepo) GetResponseObject(_ context.Context, groupID int64, responseID string, userID, apiKeyID int64) (json.RawMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record, ok := r.records[fakeStateKey(groupID, responseID)]
+	if !ok || !record.ExpiresAt.After(time.Now()) || !openAIResponseStateOwnedBy(record, userID, apiKeyID) {
+		return nil, nil
+	}
+	return record.ResponseObject, nil
+}
+
 func (r *fakeOpenAIResponseStateRepo) Delete(_ context.Context, groupID int64, responseID string, userID, apiKeyID int64) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

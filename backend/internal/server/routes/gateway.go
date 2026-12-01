@@ -131,6 +131,19 @@ func RegisterGatewayRoutes(
 		}
 		h.OpenAIGateway.DeleteResponse(c)
 	}
+	getResponseHandler := func(c *gin.Context) {
+		if !isOpenAIResponsesCompatibleGatewayPlatform(c) {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": "Responses retrieval is not supported for this platform",
+				},
+			})
+			return
+		}
+		h.OpenAIGateway.GetResponse(c)
+	}
 	filesHandler := func(next gin.HandlerFunc) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			if !isOpenAIResponsesCompatibleGatewayPlatform(c) {
@@ -287,6 +300,7 @@ func RegisterGatewayRoutes(
 		gateway.GET("/responses", func(c *gin.Context) {
 			h.OpenAIGateway.ResponsesWebSocket(c)
 		})
+		gateway.GET("/responses/:response_id", getResponseHandler)
 		gateway.DELETE("/responses/:response_id", deleteResponseHandler)
 		// OpenAI Files API: uploads are stored in the gateway and inlined into requests.
 		gateway.POST("/files", filesHandler(h.OpenAIGateway.FilesUpload))
@@ -447,6 +461,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/responses", bodyLimit, func(c *gin.Context) {
 		h.OpenAIGateway.ResponsesWebSocket(c)
 	})
+	rootRoute(http.MethodGet, "/responses/:response_id", bodyLimit, getResponseHandler)
 	rootRoute(http.MethodDelete, "/responses/:response_id", bodyLimit, deleteResponseHandler)
 	rootRoute(http.MethodPost, "/files", filesUploadBodyLimit, filesHandler(h.OpenAIGateway.FilesUpload))
 	rootRoute(http.MethodGet, "/files", bodyLimit, filesHandler(h.OpenAIGateway.FilesList))

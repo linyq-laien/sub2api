@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -134,4 +136,96 @@ func TestDeleteOpenAIResponse_UpstreamFailureKeepsStateForRetry(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	requireDeleteResponseTestOwned(t, svc, true)
+}
+
+// newDeleteResponseSentinelCacheService backs the state store with a cache that
+// reports a miss as ErrStickySessionNotFound, exactly like the Redis repository.
+// Tests without a cache never exercise that path.
+func newDeleteResponseSentinelCacheService(repo *fakeOpenAIResponseStateRepo, cache GatewayCache) *OpenAIGatewayService {
+	svc := newOpenAIResponseStateTestService(repo)
+	svc.cache = cache
+	return svc
+}
+
+func seedDeleteResponseStateRecord(t *testing.T, repo *fakeOpenAIResponseStateRepo, userID, apiKeyID int64) {
+	t.Helper()
+	require.NoError(t, repo.Save(context.Background(), &OpenAIResponseStateRecord{
+		GroupID: deleteResponseTestGroupID, ResponseID: deleteResponseTestID, UserID: userID, APIKeyID: apiKeyID,
+		Model: "m", InputItems: json.RawMessage("[]"), OutputItems: json.RawMessage("[]"),
+		ResponseObject: json.RawMessage(`{"id":"resp_delete_target"}`),
+		CreatedAt:      time.Now(), ExpiresAt: time.Now().Add(time.Hour),
+	}))
+}
+
+func TestDeleteOpenAIResponse_SentinelOwnerMissIsNotFoundNotUnavailable(t *testing.T) {
+	svc := newDeleteResponseSentinelCacheService(newFakeOpenAIResponseStateRepo(), &schedulerTestGatewayCache{})
+	c, rec := newDeleteResponseTestContext()
+
+	err := svc.DeleteOpenAIResponse(context.Background(), c, deleteResponseTestGroupID, deleteResponseTestID, deleteResponseTestUserID, deleteResponseTestAPIKeyID)
+
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
+}
+
+func TestDeleteOpenAIResponse_SentinelOwnerMissDeletesLocallyStoredTurn(t *testing.T) {
+	repo := newFakeOpenAIResponseStateRepo()
+	seedDeleteResponseStateRecord(t, repo, deleteResponseTestUserID, deleteResponseTestAPIKeyID)
+	svc := newDeleteResponseSentinelCacheService(repo, &schedulerTestGatewayCache{})
+	c, rec := newDeleteResponseTestContext()
+
+	err := svc.DeleteOpenAIResponse(context.Background(), c, deleteResponseTestGroupID, deleteResponseTestID, deleteResponseTestUserID, deleteResponseTestAPIKeyID)
+
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"id":"resp_delete_target","object":"response","deleted":true}`, rec.Body.String())
+	_, stillStored := repo.get(deleteResponseTestGroupID, deleteResponseTestID)
+	require.False(t, stillStored)
+}
+
+func TestDeleteOpenAIResponse_SentinelOwnerMissKeepsForeignStoredTurn(t *testing.T) {
+	repo := newFakeOpenAIResponseStateRepo()
+	seedDeleteResponseStateRecord(t, repo, deleteResponseTestUserID, deleteResponseTestAPIKeyID)
+	svc := newDeleteResponseSentinelCacheService(repo, &schedulerTestGatewayCache{})
+	c, rec := newDeleteResponseTestContext()
+
+	err := svc.DeleteOpenAIResponse(context.Background(), c, deleteResponseTestGroupID, deleteResponseTestID, deleteResponseTestUserID+1, deleteResponseTestAPIKeyID+1)
+
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	_, stillStored := repo.get(deleteResponseTestGroupID, deleteResponseTestID)
+	require.True(t, stillStored)
+}
+
+func TestDeleteOpenAIResponse_OwnerBoundByAnotherInstanceViaCacheIsDeleted(t *testing.T) {
+	cache := &schedulerTestGatewayCache{}
+	writer := newDeleteResponseSentinelCacheService(newFakeOpenAIResponseStateRepo(), cache)
+	bindDeleteResponseTestState(t, writer, 11)
+	reader := newDeleteResponseSentinelCacheService(newFakeOpenAIResponseStateRepo(), cache)
+	c, rec := newDeleteResponseTestContext()
+
+	err := reader.DeleteOpenAIResponse(context.Background(), c, deleteResponseTestGroupID, deleteResponseTestID, deleteResponseTestUserID, deleteResponseTestAPIKeyID)
+
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	requireDeleteResponseTestOwned(t, reader, false)
+	require.Empty(t, cache.sessionBindings, "owner and account bindings must be gone from the shared cache")
+}
+
+type failingOwnerLookupGatewayCache struct {
+	schedulerTestGatewayCache
+}
+
+func (c *failingOwnerLookupGatewayCache) GetSessionAccountID(context.Context, int64, string) (int64, error) {
+	return 0, errors.New("redis unavailable")
+}
+
+func TestDeleteOpenAIResponse_OwnerLookupCacheFailureStaysUnavailable(t *testing.T) {
+	svc := newDeleteResponseSentinelCacheService(newFakeOpenAIResponseStateRepo(), &failingOwnerLookupGatewayCache{})
+	c, rec := newDeleteResponseTestContext()
+
+	err := svc.DeleteOpenAIResponse(context.Background(), c, deleteResponseTestGroupID, deleteResponseTestID, deleteResponseTestUserID, deleteResponseTestAPIKeyID)
+
+	require.ErrorContains(t, err, "owner lookup")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }

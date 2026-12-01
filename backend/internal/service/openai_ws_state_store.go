@@ -181,11 +181,11 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 	defer cancel()
 	userID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id))
 	if err != nil || userID <= 0 {
-		return 0, 0, false, err
+		return 0, 0, false, openAIHTTPResponseOwnerCacheError(err)
 	}
 	apiKeyID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id))
 	if err != nil || apiKeyID <= 0 {
-		return 0, 0, false, err
+		return 0, 0, false, openAIHTTPResponseOwnerCacheError(err)
 	}
 
 	s.responseOwnerMu.Lock()
@@ -195,6 +195,16 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 	}
 	s.responseOwnerMu.Unlock()
 	return userID, apiKeyID, true, nil
+}
+
+// openAIHTTPResponseOwnerCacheError maps the GatewayCache miss sentinel to "no
+// owner recorded" (nil) so an unknown or expired response ID is a plain miss
+// for callers; any other cache failure is still reported as a lookup error.
+func openAIHTTPResponseOwnerCacheError(err error) error {
+	if errors.Is(err, ErrStickySessionNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) error {

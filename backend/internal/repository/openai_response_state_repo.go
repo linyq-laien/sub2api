@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -30,11 +31,16 @@ func (r *openAIResponseStateRepository) Save(ctx context.Context, record *servic
 	if record.ParentResponseID != "" {
 		parent = sql.NullString{String: record.ParentResponseID, Valid: true}
 	}
+	// An untyped nil stores SQL NULL: the turn continues but is not retrievable.
+	var object any
+	if len(record.ResponseObject) > 0 {
+		object = []byte(record.ResponseObject)
+	}
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO openai_response_states (
     group_id, response_id, user_id, api_key_id, parent_response_id, model,
-    input_items, output_items, created_at, expires_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10)
+    input_items, output_items, created_at, expires_at, response_object
+) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11::jsonb)
 ON CONFLICT (group_id, response_id) DO UPDATE SET
     user_id = EXCLUDED.user_id,
     api_key_id = EXCLUDED.api_key_id,
@@ -43,11 +49,29 @@ ON CONFLICT (group_id, response_id) DO UPDATE SET
     input_items = EXCLUDED.input_items,
     output_items = EXCLUDED.output_items,
     created_at = EXCLUDED.created_at,
-    expires_at = EXCLUDED.expires_at`,
+    expires_at = EXCLUDED.expires_at,
+    response_object = EXCLUDED.response_object`,
 		record.GroupID, record.ResponseID, record.UserID, record.APIKeyID, parent, record.Model,
-		[]byte(input), []byte(output), record.CreatedAt, record.ExpiresAt,
+		[]byte(input), []byte(output), record.CreatedAt, record.ExpiresAt, object,
 	)
 	return err
+}
+
+// GetResponseObject filters on ownership and expiry in SQL, so a foreign or
+// expired turn never leaves the database.
+func (r *openAIResponseStateRepository) GetResponseObject(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64) (json.RawMessage, error) {
+	var object []byte
+	err := r.db.QueryRowContext(ctx, `
+SELECT response_object FROM openai_response_states
+WHERE group_id = $1 AND response_id = $2 AND expires_at > NOW() AND response_object IS NOT NULL
+  AND (user_id = $3 OR (user_id <= 0 AND api_key_id = $4))`, groupID, responseID, userID, apiKeyID).Scan(&object)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(object), nil
 }
 
 // GetChain walks parent links from responseID up to maxDepth turns. A turn

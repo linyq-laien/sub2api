@@ -5,6 +5,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,6 +59,16 @@ func (r *responseStateTestRepo) GetChain(_ context.Context, _ int64, responseID 
 		id = record.ParentResponseID
 	}
 	return chain, nil
+}
+
+func (r *responseStateTestRepo) GetResponseObject(_ context.Context, _ int64, responseID string, userID, apiKeyID int64) (json.RawMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record, ok := r.records[responseID]
+	if !ok || !(record.UserID == userID || (record.UserID <= 0 && record.APIKeyID == apiKeyID)) {
+		return nil, nil
+	}
+	return record.ResponseObject, nil
 }
 
 func (r *responseStateTestRepo) Delete(_ context.Context, _ int64, responseID string, userID, apiKeyID int64) (bool, error) {

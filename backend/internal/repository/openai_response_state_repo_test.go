@@ -23,10 +23,10 @@ func TestOpenAIResponseStateRepository_SaveMapsParentAndDefaults(t *testing.T) {
 	now := time.Now()
 
 	mock.ExpectExec(`(?s)INSERT INTO openai_response_states.*ON CONFLICT`).
-		WithArgs(int64(3), "resp_root", int64(7), int64(9), nil, "m", []byte("[]"), []byte(`[{"type":"message"}]`), now, now.Add(time.Hour)).
+		WithArgs(int64(3), "resp_root", int64(7), int64(9), nil, "m", []byte("[]"), []byte(`[{"type":"message"}]`), now, now.Add(time.Hour), nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`(?s)INSERT INTO openai_response_states.*ON CONFLICT`).
-		WithArgs(int64(3), "resp_child", int64(7), int64(9), "resp_root", "m", []byte("[]"), []byte("[]"), now, now.Add(time.Hour)).
+		WithArgs(int64(3), "resp_child", int64(7), int64(9), "resp_root", "m", []byte("[]"), []byte("[]"), now, now.Add(time.Hour), []byte(`{"id":"resp_child"}`)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	repo := NewOpenAIResponseStateRepository(db)
@@ -36,7 +36,7 @@ func TestOpenAIResponseStateRepository_SaveMapsParentAndDefaults(t *testing.T) {
 	}))
 	require.NoError(t, repo.Save(context.Background(), &service.OpenAIResponseStateRecord{
 		GroupID: 3, ResponseID: "resp_child", ParentResponseID: "resp_root", UserID: 7, APIKeyID: 9, Model: "m",
-		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		ResponseObject: json.RawMessage(`{"id":"resp_child"}`), CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 	}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
