@@ -501,7 +501,7 @@ func (w *openAIResponseStateWriter) handleLine(line []byte) {
 			order = index.Int()
 		}
 		w.items = append(w.items, openAIResponseStateItem{index: order, raw: json.RawMessage(item.Raw)})
-	case "response.completed", "response.done":
+	case "response.completed", "response.incomplete", "response.done":
 		response := gjson.GetBytes(payload, "response")
 		if !response.IsObject() {
 			return
@@ -515,7 +515,7 @@ func (w *openAIResponseStateWriter) handleLine(line []byte) {
 	}
 }
 
-// result returns the id, output items and final Response object of a completed
+// result returns the id, output items and final Response object of a terminal
 // response. The object's output is filled from the collected items when the
 // terminal event carried none (ChatGPT backend behaviour).
 func (w *openAIResponseStateWriter) result() (id string, output, object json.RawMessage, ok bool) {
@@ -529,7 +529,7 @@ func (w *openAIResponseStateWriter) result() (id string, output, object json.Raw
 			return "", nil, nil, false
 		}
 		root := gjson.ParseBytes(w.body)
-		if status := root.Get("status"); status.Exists() && status.String() != "completed" {
+		if status := root.Get("status"); status.Exists() && status.String() != "completed" && status.String() != "incomplete" {
 			return "", nil, nil, false
 		}
 		id := strings.TrimSpace(root.Get("id").String())

@@ -11,6 +11,25 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestOpenAIResponseStateCapture_IncompleteTerminal(t *testing.T) {
+	const object = `{"id":"resp_limit","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}`
+	for _, ct := range []string{"application/json", "text/event-stream"} {
+		t.Run(ct, func(t *testing.T) {
+			repo := newFakeOpenAIResponseStateRepo()
+			svc := newOpenAIResponseStateTestService(repo)
+			c, capture := newStateCaptureTestContext(t, svc, `{"model":"m","input":"hi"}`, ct)
+			body := object
+			if ct == "text/event-stream" {
+				body = `data: {"type":"response.incomplete","response":` + object + "}\n\n"
+			}
+			_, err := c.Writer.WriteString(body)
+			require.NoError(t, err)
+			capture.Commit(oauthStateTestAccount())
+			require.JSONEq(t, object, string(waitForStateRecord(t, repo, "resp_limit").ResponseObject))
+		})
+	}
+}
+
 func TestOpenAIResponseStateCapture_SSEStoresFinalResponseObjectWithFilledOutput(t *testing.T) {
 	repo := newFakeOpenAIResponseStateRepo()
 	svc := newOpenAIResponseStateTestService(repo)

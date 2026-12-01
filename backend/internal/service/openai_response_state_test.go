@@ -321,7 +321,7 @@ func TestOpenAIResponseStateCapture_NotRecorded(t *testing.T) {
 			account: &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: map[string]any{"openai_responses_supported": true}},
 			write:   completedJSON, status: 200},
 		{name: "error status", body: `{"model":"m","input":"hi"}`, account: oauthStateTestAccount(), write: completedJSON, status: 502},
-		{name: "incomplete response", body: `{"model":"m","input":"hi"}`, account: oauthStateTestAccount(), write: `{"id":"resp_x","status":"incomplete","output":[]}`, status: 200},
+		{name: "in-progress response", body: `{"model":"m","input":"hi"}`, account: oauthStateTestAccount(), write: `{"id":"resp_x","status":"in_progress","output":[]}`, status: 200},
 		{name: "oversized record", body: `{"model":"m","input":"hi"}`, account: oauthStateTestAccount(), status: 200,
 			write: `{"id":"resp_x","status":"completed","output":[{"type":"message","content":"` + strings.Repeat("a", 5000) + `"}]}`},
 		{name: "oversized input", body: `{"model":"m","input":"` + strings.Repeat("a", 5000) + `"}`, account: oauthStateTestAccount(), write: completedJSON, status: 200},
