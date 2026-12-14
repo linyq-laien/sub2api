@@ -89,8 +89,8 @@ type Group struct {
 	ModelRouting        map[string][]int64
 	ModelRoutingEnabled bool
 
-	// Enabled group-bound OpenCode routes, loaded only for gateway authentication.
-	OpenCodeRoutes []CompositeModelRoute `json:"-"`
+	// Enabled group-bound cross-platform routes, loaded only for gateway authentication.
+	CrossPlatformRoutes []CompositeModelRoute `json:"-"`
 
 	// MCP XML 协议注入开关（仅 antigravity 平台使用）
 	MCPXMLInject bool

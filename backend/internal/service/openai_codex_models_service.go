@@ -303,7 +303,7 @@ func openAIConfiguredCodexModelIDs(accounts []Account) []string {
 
 func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []string {
 	models := supplementUnmappedOpenAIModels(accounts, openAIConfiguredCodexModelIDs(accounts))
-	if ids := group.OpenCodePublicModels(CompositeRouteEndpointResponses); len(ids) > 0 {
+	if ids := group.CrossPlatformPublicModels(CompositeRouteEndpointResponses); len(ids) > 0 {
 		models = append(models, ids...)
 		sort.Strings(models)
 		models = slices.Compact(models)

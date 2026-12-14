@@ -427,7 +427,7 @@
                   </svg>
                   {{ t('admin.accounts.mapRequestModels') }}
                 </p>
-                <OpenCodeRouteHint v-if="account.platform === 'openai'" />
+                <CrossPlatformRouteHint v-if="account.platform === 'openai'" />
               </div>
 
               <div
@@ -1011,7 +1011,7 @@
               <p :class="account.platform === 'grok' ? 'text-xs text-gray-500 dark:text-dark-400' : 'text-xs text-purple-700 dark:text-purple-400'">
                 {{ t('admin.accounts.mapRequestModels') }}
               </p>
-              <OpenCodeRouteHint v-if="account.platform === 'openai'" />
+              <CrossPlatformRouteHint v-if="account.platform === 'openai'" />
             </div>
 
             <div
@@ -3552,7 +3552,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
-import OpenCodeRouteHint from './OpenCodeRouteHint.vue'
+import CrossPlatformRouteHint from './CrossPlatformRouteHint.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'

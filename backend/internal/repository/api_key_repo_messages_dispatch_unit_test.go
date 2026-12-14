@@ -86,6 +86,6 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_S
 	require.Equal(t, key.Name, got.Name)
 	require.NotNil(t, got.Group)
 	require.Equal(t, group.MessagesDispatchModelConfig, got.Group.MessagesDispatchModelConfig)
-	require.Equal(t, "glm-5.3", got.Group.ResolveOpenCodeRoute("gpt-6-astra", service.CompositeRouteEndpointResponses).UpstreamModel)
-	require.False(t, got.Group.ResolveOpenCodeRoute("gpt-6-sol", service.CompositeRouteEndpointResponses).Matched)
+	require.Equal(t, "glm-5.3", got.Group.ResolveCrossPlatformRoute("gpt-6-astra", service.CompositeRouteEndpointResponses).UpstreamModel)
+	require.False(t, got.Group.ResolveCrossPlatformRoute("gpt-6-sol", service.CompositeRouteEndpointResponses).Matched)
 }

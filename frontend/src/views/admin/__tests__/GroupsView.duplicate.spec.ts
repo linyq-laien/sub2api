@@ -239,11 +239,36 @@ describe('GroupsView duplicate action', () => {
     await wrapper.get('[data-testid="group-composite-routes"]').trigger('click')
     await flushPromises()
     await wrapper.get('input[placeholder="gpt-6-astra"]').setValue('gpt-6-astra')
-    await wrapper.get('input[list="opencode-route-models"]').setValue('glm-5.3')
+    await wrapper.get('input[list="cross-platform-route-models"]').setValue('glm-5.3')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(adminAPI.groups.createCompositeRoute).toHaveBeenCalledWith(42, expect.objectContaining({
       public_model: 'gpt-6-astra', target_platform: 'opencode_go', upstream_model: 'glm-5.3', match_type: 'exact'
+    }))
+    wrapper.unmount()
+  })
+
+  it.each([['grok', 'grok-4.7'], ['ollama', 'llama3:8b'], ['ollama_cloud', 'gpt-oss:120b']])('changes an OpenCode target to %s without keeping its upstream model', async (platform, model) => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="group-composite-routes"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[placeholder="gpt-6-astra"]').setValue('gpt-6-astra')
+    const upstream = wrapper.get('input[list="cross-platform-route-models"]')
+    await upstream.setValue('glm-5.3')
+    const picker = wrapper.getComponent('[data-testid="route-platform"]')
+    expect(picker.props('options')).toContainEqual(expect.objectContaining({ value: platform }))
+    getModelAllowlistCandidates.mockResolvedValueOnce([model])
+    picker.vm.$emit('update:modelValue', platform)
+    picker.vm.$emit('change', platform)
+    await flushPromises()
+    expect((upstream.element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find(`datalist option[value="${model}"]`).exists()).toBe(true)
+    await upstream.setValue(model)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(adminAPI.groups.createCompositeRoute).toHaveBeenCalledWith(42, expect.objectContaining({
+      public_model: 'gpt-6-astra', target_platform: platform, upstream_model: model
     }))
     wrapper.unmount()
   })

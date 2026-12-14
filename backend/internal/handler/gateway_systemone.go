@@ -69,9 +69,9 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		return
 	}
 	ensureCompositeTargetPlatform(c, apiKey, model)
-	if apiKey.Group.Platform != service.PlatformTypeSafe &&
+	if effectiveAPIKeyPlatform(c, apiKey) != service.PlatformTypeSafe &&
 		(apiKey.Group.Platform != service.PlatformComposite || !compositeTargetPlatformAllowed(c, apiKey, model, service.PlatformTypeSafe)) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "System One is only available for TypeSafe and compatible Composite groups")
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "System One is only available for TypeSafe accounts and compatible routes")
 		return
 	}
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolTypeSafeSystemOne, model, body); decision != nil && !decision.AllowNextStage {

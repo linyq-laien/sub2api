@@ -4,8 +4,8 @@
       {{ t('admin.users.groups') }}
       <span class="font-normal text-gray-400">{{ t('common.selectedCount', { count: modelValue.length }) }}</span>
     </label>
-    <p v-if="platform === 'opencode_go' && !authStore.isSimpleMode" class="input-hint mb-2">
-      {{ t('admin.accounts.openCodeGroupHint') }}
+    <p v-if="canBindOpenAI" class="input-hint mb-2">
+      {{ t('admin.accounts.crossPlatformGroupHint') }}
     </p>
     <div
       v-if="isSearchable"
@@ -65,6 +65,7 @@ import { useI18n } from 'vue-i18n'
 import GroupBadge from './GroupBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { Group, GroupPlatform } from '@/types'
+import { isKnownPlatform } from '@/constants/platformCatalog'
 import { useAuthStore } from '@/stores'
 
 const { t } = useI18n()
@@ -92,24 +93,19 @@ const isSearchable = computed(() => {
   return props.searchable
 })
 
+const canBindOpenAI = computed(() => !authStore.isSimpleMode && props.platform !== 'openai' && isKnownPlatform(props.platform))
+
 // Filter groups by platform if specified
 const filteredGroups = computed(() => {
   let result = authStore.isSimpleMode
     ? props.groups.filter((g) => g.platform !== 'composite')
     : props.groups
   if (props.platform) {
-    // antigravity 账户启用混合调度后，可选择 anthropic/gemini 分组
-    if (props.platform === 'antigravity' && props.mixedScheduling) {
-      result = result.filter(
-        (g) => g.platform === 'antigravity' || g.platform === 'anthropic' || g.platform === 'gemini' || g.platform === 'composite'
-      )
-    } else if (props.platform === 'opencode_go' && !authStore.isSimpleMode) {
-      result = result.filter((g) => g.platform === 'opencode_go' || g.platform === 'composite' ||
-        (g.platform === 'openai' && (!g.require_oauth_only || props.modelValue.includes(g.id))))
-    } else {
-      // 默认：只能选择同 platform 的分组；composite 分组可接收任意具体平台账号
-      result = result.filter((g) => g.platform === props.platform || g.platform === 'composite')
-    }
+    result = result.filter((g) => {
+      if (g.platform === props.platform || g.platform === 'composite') return true
+      if (g.platform === 'openai') return canBindOpenAI.value && (!g.require_oauth_only || props.modelValue.includes(g.id))
+      return props.platform === 'antigravity' && props.mixedScheduling && (g.platform === 'anthropic' || g.platform === 'gemini')
+    })
   }
   if (isSearchable.value && searchText.value) {
     const q = searchText.value.toLowerCase()

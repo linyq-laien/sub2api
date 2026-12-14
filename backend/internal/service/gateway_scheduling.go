@@ -53,7 +53,11 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		groupID = resolvedGroupID
 		ctx = s.withGroupContext(ctx, group)
 		platform = group.Platform
-		if group.Platform == PlatformComposite {
+		if target, resolved := ResolvedTargetPlatformFromContext(ctx); group.Platform == PlatformOpenAI && resolved {
+			// The legacy selector must honor the same explicit pin as load-aware scheduling.
+			platform = target
+			hasForcePlatform = true
+		} else if group.Platform == PlatformComposite {
 			decision, ok, err := s.resolveCompositeRouteDecision(ctx, group, requestedModel, CompositeRouteEndpointAny)
 			if err != nil {
 				return nil, err
@@ -1050,6 +1054,12 @@ func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, gr
 }
 
 func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	// Explicit OpenAI routes must not expand Anthropic/Gemini into mixed Antigravity pools.
+	if group := s.groupFromContext(ctx, derefGroupID(groupID)); group != nil && group.Platform == PlatformOpenAI {
+		if target, ok := ResolvedTargetPlatformFromContext(ctx); ok && target == platform {
+			hasForcePlatform = true
+		}
+	}
 	// composite account_pool：跨候选平台逐平台查询合并去重（镜像 OpenAI 族
 	// listSchedulableAccountsForCompositePool）。池请求不走 composite 哨兵平台的
 	// snapshot/repo 查询（该桶不存在）；池请求不做混合调度展开，候选平台各自的

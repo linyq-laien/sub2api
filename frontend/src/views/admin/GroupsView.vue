@@ -419,7 +419,7 @@
               >
                 <Icon name="swap" size="sm" />
                 <span class="text-xs">{{
-                  t(row.platform === 'openai' ? 'admin.groups.compositeRoutes.openCodeAction' : 'admin.groups.compositeRoutes.action')
+                  t(row.platform === 'openai' ? 'admin.groups.compositeRoutes.crossPlatformAction' : 'admin.groups.compositeRoutes.action')
                 }}</span>
               </button>
               <button
@@ -3808,7 +3808,7 @@
       :show="showCompositeRoutesModal"
       :title="
         compositeRoutesGroup
-          ? t(isOpenCodeRoute ? 'admin.groups.compositeRoutes.openCodeTitle' : 'admin.groups.compositeRoutes.titleWithGroup', {
+          ? t(isCrossPlatformRoute ? 'admin.groups.compositeRoutes.crossPlatformTitle' : 'admin.groups.compositeRoutes.titleWithGroup', {
               name: compositeRoutesGroup.name,
             })
           : t('admin.groups.compositeRoutes.title')
@@ -3816,8 +3816,8 @@
       width="wide"
       @close="closeCompositeRoutesModal"
     >
-      <p v-if="isOpenCodeRoute" class="mb-4 rounded-lg bg-purple-50 p-3 text-sm text-purple-700 dark:bg-purple-900/20 dark:text-purple-300">
-        {{ t(compositeRoutesGroup?.require_oauth_only ? 'admin.groups.compositeRoutes.oauthOnly' : 'admin.groups.compositeRoutes.openCodeHint') }}
+      <p v-if="isCrossPlatformRoute" class="mb-4 rounded-lg bg-purple-50 p-3 text-sm text-purple-700 dark:bg-purple-900/20 dark:text-purple-300">
+        {{ t(compositeRoutesGroup?.require_oauth_only ? 'admin.groups.compositeRoutes.oauthOnly' : 'admin.groups.compositeRoutes.crossPlatformHint') }}
       </p>
       <div class="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]">
         <section class="min-w-0">
@@ -3968,7 +3968,7 @@
                 type="text"
                 class="input"
                 required
-                :placeholder="isOpenCodeRoute ? (compositeRouteForm.match_type === 'prefix' ? 'gpt-6.' : 'gpt-6-astra') : 'openrouter/gpt-5'"
+                :placeholder="isCrossPlatformRoute ? (compositeRouteForm.match_type === 'prefix' ? 'gpt-6.' : 'gpt-6-astra') : 'openrouter/gpt-5'"
               />
             </div>
 
@@ -3988,6 +3988,7 @@
                 }}</label>
                 <Select
                   v-model="compositeRouteForm.endpoint"
+                  :disabled="isSystemOneRoute"
                   :options="compositeRouteEndpointOptions"
                 />
               </div>
@@ -4000,7 +4001,9 @@
                 }}</label>
                 <Select
                   v-model="compositeRouteForm.target_platform"
+                  data-testid="route-platform"
                   :options="compositeRoutePlatformOptions"
+                  @change="onRoutePlatformChange"
                 />
               </div>
               <div>
@@ -4025,12 +4028,13 @@
                 v-model.trim="compositeRouteForm.upstream_model"
                 type="text"
                 class="input"
-                :placeholder="isOpenCodeRoute ? 'glm-5.3' : 'gpt-5'"
-                :list="isOpenCodeRoute ? 'opencode-route-models' : undefined"
-                :required="isOpenCodeRoute"
+                :placeholder="isCrossPlatformRoute ? (routeModelSuggestions[0] || t('admin.groups.compositeRoutes.upstreamModel')) : 'gpt-5'"
+                :list="isCrossPlatformRoute ? 'cross-platform-route-models' : undefined"
+                :required="isCrossPlatformRoute"
               />
-              <datalist v-if="isOpenCodeRoute" id="opencode-route-models">
-                <option v-for="id in openCodeModels" :key="id" :value="id" />
+              <p v-if="isSystemOneRoute" class="input-hint">{{ t('admin.groups.compositeRoutes.systemOneOnly') }}</p>
+              <datalist v-if="isCrossPlatformRoute" id="cross-platform-route-models">
+                <option v-for="id in routeModelSuggestions" :key="id" :value="id" />
               </datalist>
               <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t("admin.groups.compositeRoutes.upstreamModelHint") }}
@@ -4060,7 +4064,7 @@
               <button
                 type="submit"
                 class="btn btn-primary"
-                :disabled="compositeRouteSaving || (isOpenCodeRoute && compositeRoutesGroup?.require_oauth_only)"
+                :disabled="compositeRouteSaving || (isCrossPlatformRoute && compositeRoutesGroup?.require_oauth_only)"
               >
                 <Icon
                   v-if="!compositeRouteSaving"
@@ -4082,7 +4086,7 @@
                 v-model.trim="compositePreviewModel"
                 type="text"
                 class="input"
-                :placeholder="isOpenCodeRoute ? 'gpt-6.1-sol' : 'openrouter/gpt-5'"
+                :placeholder="isCrossPlatformRoute ? 'gpt-6.1-sol' : 'openrouter/gpt-5'"
                 @keyup.enter="previewCompositeRoute"
               />
               <div class="flex gap-2">
@@ -4160,7 +4164,7 @@
                   v-else
                   class="text-gray-500 dark:text-gray-400"
                 >
-                  {{ isOpenCodeRoute ? t('admin.groups.compositeRoutes.openCodeMiss') : compositePreviewDecision.reason }}
+                  {{ isCrossPlatformRoute ? t('admin.groups.compositeRoutes.crossPlatformMiss') : compositePreviewDecision.reason }}
                 </div>
               </div>
             </div>
@@ -4566,10 +4570,9 @@ const platformFilterOptions = computed(() => [
   ...GROUP_PLATFORM_OPTIONS,
 ]);
 
-const openCodeModels = getModelsByPlatform("opencode_go");
-const isOpenCodeRoute = computed(() => compositeRoutesGroup.value?.platform === "openai");
-const compositeRoutePlatformOptions = computed(() => isOpenCodeRoute.value
-  ? CONCRETE_PLATFORM_OPTIONS.filter((option) => option.value === "opencode_go")
+const isCrossPlatformRoute = computed(() => compositeRoutesGroup.value?.platform === "openai");
+const compositeRoutePlatformOptions = computed(() => isCrossPlatformRoute.value
+  ? CONCRETE_PLATFORM_OPTIONS.filter((option) => option.value !== "openai")
   : CONCRETE_PLATFORM_OPTIONS);
 
 const compositeRouteEndpointOptions = computed(() => [
@@ -4596,7 +4599,7 @@ const compositeRouteEndpointOptions = computed(() => [
   },
   { value: "images", label: t("admin.groups.compositeRoutes.endpoints.images") },
   { value: "gemini", label: t("admin.groups.compositeRoutes.endpoints.gemini") },
-].filter(({ value }) => !isOpenCodeRoute.value || !["embeddings", "images", "gemini"].includes(value)));
+].filter(({ value }) => !isCrossPlatformRoute.value || !["embeddings", "images", "gemini"].includes(value)));
 
 const compositeRouteMatchOptions = computed(() => [
   { value: "exact", label: t("admin.groups.compositeRoutes.match.exact") },
@@ -4821,6 +4824,32 @@ const compositeRouteForm = reactive<CompositeRouteFormState>({
   enabled: true,
   notes: "",
 });
+const isSystemOneRoute = computed(() => isCrossPlatformRoute.value && compositeRouteForm.target_platform === "typesafe");
+const boundRouteModels = ref<string[]>([]);
+const routeModelSuggestions = computed(() => {
+  const defaults = getModelsByPlatform(compositeRouteForm.target_platform);
+  return [...new Set([...boundRouteModels.value, ...defaults])].filter((model) => !model.includes("*"));
+});
+watch(
+  [() => compositeRoutesGroup.value, () => compositeRouteForm.target_platform],
+  async ([group, platform], _, onCleanup) => {
+    boundRouteModels.value = [];
+    if (group?.platform !== "openai" || platform === "typesafe") return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    try {
+      const models = await adminAPI.groups.getModelAllowlistCandidates(group.id, platform);
+      if (!stale) boundRouteModels.value = models;
+    } catch {
+      // Suggestions are optional; keep the local catalog and free-form entry.
+    }
+  },
+);
+const onRoutePlatformChange = () => {
+  if (!isCrossPlatformRoute.value) return;
+  compositeRouteForm.upstream_model = isSystemOneRoute.value ? "jev-latest" : "";
+  if (isSystemOneRoute.value) compositeRouteForm.endpoint = "any";
+};
 const createMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const editMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const createModelAllowlistState = reactive(createInitialModelAllowlistState());
@@ -6462,7 +6491,7 @@ const resetCompositeRouteForm = () => {
   compositeRouteEditingId.value = null;
   compositeRouteForm.public_model = "";
   compositeRouteForm.match_type = "exact";
-  compositeRouteForm.target_platform = isOpenCodeRoute.value ? "opencode_go" : "openai";
+  compositeRouteForm.target_platform = isCrossPlatformRoute.value ? "opencode_go" : "openai";
   compositeRouteForm.upstream_model = "";
   compositeRouteForm.endpoint = "any";
   compositeRouteForm.priority = 100;

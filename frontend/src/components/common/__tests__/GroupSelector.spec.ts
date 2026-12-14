@@ -30,9 +30,9 @@ describe('GroupSelector simple-mode binding policy', () => {
     expect(wrapper.text()).not.toContain('Composite')
   })
 
-  it('offers only eligible OpenAI groups for explicit OpenCode routes', async () => {
+  it.each(['opencode_go', 'grok', 'ollama', 'ollama_cloud', 'gemini', 'antigravity'] as const)('offers eligible OpenAI groups for %s routes', async (platform) => {
     const wrapper = mountSelector()
-    await wrapper.setProps({ platform: 'opencode_go', groups: [...groups,
+    await wrapper.setProps({ platform, groups: [...groups,
       { id: 3, name: 'GPT', platform: 'openai' },
       { id: 4, name: 'OAuth only', platform: 'openai', require_oauth_only: true }
     ] })

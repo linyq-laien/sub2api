@@ -608,7 +608,7 @@ func getGroupPlatform(c *gin.Context) string {
 	if !ok || apiKey.Group == nil {
 		return ""
 	}
-	if apiKey.Group.Platform == service.PlatformComposite {
+	if apiKey.Group.Platform == service.PlatformComposite || (apiKey.Group.Platform == service.PlatformOpenAI && len(apiKey.Group.CrossPlatformRoutes) > 0) {
 		if platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok {
 			return platform
 		}
@@ -733,16 +733,16 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 			return
 		}
 		group := apiKey.Group
-		openCode := group.Platform == service.PlatformOpenAI && len(group.OpenCodeRoutes) > 0 && c.Request.Method == http.MethodPost
-		if openCode {
-			// Only the text handlers consume a resolved OpenCode target. Live,
+		crossPlatform := group.Platform == service.PlatformOpenAI && len(group.CrossPlatformRoutes) > 0 && c.Request.Method == http.MethodPost
+		if crossPlatform {
+			// Only the text handlers consume a resolved cross-platform target. Live,
 			// files and alpha/search must not be treated as Responses requests.
 			path := strings.TrimRight(c.Request.URL.Path, "/")
-			openCode = strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, "/responses") ||
+			crossPlatform = strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, "/responses") ||
 				strings.HasSuffix(path, "/responses/compact") || strings.HasSuffix(path, "/responses/input_tokens") ||
-				strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens")
+				strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens") || path == "/v1/systemone"
 		}
-		if group.Platform != service.PlatformComposite && !openCode {
+		if group.Platform != service.PlatformComposite && !crossPlatform {
 			c.Next()
 			return
 		}
@@ -763,9 +763,13 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 		if model != "" {
 			endpoint := compositeRouteEndpointForPath(c.Request.URL.Path)
 			var decision service.CompositeRouteDecision
-			if openCode {
-				decision = group.ResolveOpenCodeRoute(model, endpoint)
-				if !decision.Matched {
+			if crossPlatform {
+				decision = group.ResolveCrossPlatformRoute(model, endpoint)
+				if decision.Matched && (endpoint == service.CompositeRouteEndpointMessages || endpoint == service.CompositeRouteEndpointCountTokens) && !group.AllowMessagesDispatch {
+					writeCompositeRouteAdmissionError(c, http.StatusForbidden, "This group does not allow /v1/messages dispatch")
+					return
+				}
+				if !decision.Matched || (endpoint == service.CompositeRouteEndpointAny && decision.TargetPlatform != service.PlatformTypeSafe) {
 					requestmodel.ResetRequestBody(c.Request, body)
 					c.Next()
 					return

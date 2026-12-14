@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 )
 
 const (
@@ -197,10 +198,20 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 
 // OpenAI groups opt into explicit text routes only. Never infer a platform
 // from account claims or model names when a rule is absent.
-func validOpenCodeRoute(route CompositeModelRoute) bool {
-	if route.TargetPlatform != PlatformOpenCodeGo || strings.Contains(route.PublicModel, "*") ||
-		route.UpstreamModel == "" || strings.Contains(route.UpstreamModel, "*") || IsOpenCodeUnsupportedModel(route.UpstreamModel) {
+func validCrossPlatformRoute(route CompositeModelRoute) bool {
+	if !isConcreteRequestPlatform(route.TargetPlatform) || route.TargetPlatform == PlatformOpenAI ||
+		strings.TrimSpace(route.PublicModel) == "" || strings.Contains(route.PublicModel, "*") ||
+		strings.TrimSpace(route.UpstreamModel) == "" || strings.Contains(route.UpstreamModel, "*") {
 		return false
+	}
+	switch route.TargetPlatform {
+	case PlatformOpenCodeGo:
+		if IsOpenCodeUnsupportedModel(route.UpstreamModel) {
+			return false
+		}
+	case PlatformTypeSafe:
+		// System One has a dedicated payload and no standard text bridge.
+		return route.Endpoint == CompositeRouteEndpointAny && route.UpstreamModel == typesafe.JevLatestModel
 	}
 	switch route.Endpoint {
 	case CompositeRouteEndpointAny, CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions,
@@ -210,12 +221,12 @@ func validOpenCodeRoute(route CompositeModelRoute) bool {
 	return false
 }
 
-// OpenCodeRoutesForGroup returns only active, valid routes. A group converted
+// CrossPlatformRoutesForGroup returns only active, valid routes. A group converted
 // from composite may still have unrelated routes in the same table.
-func OpenCodeRoutesForGroup(groupID int64, routes []CompositeModelRoute) []CompositeModelRoute {
+func CrossPlatformRoutesForGroup(groupID int64, routes []CompositeModelRoute) []CompositeModelRoute {
 	var active []CompositeModelRoute
 	for _, route := range routes {
-		if route.GroupID == groupID && route.Enabled && validOpenCodeRoute(route) {
+		if route.GroupID == groupID && route.Enabled && validCrossPlatformRoute(route) {
 			route.Notes = ""
 			active = append(active, route)
 		}
@@ -223,29 +234,29 @@ func OpenCodeRoutesForGroup(groupID int64, routes []CompositeModelRoute) []Compo
 	return active
 }
 
-func (g *Group) ResolveOpenCodeRoute(model, endpoint string) CompositeRouteDecision {
-	if g == nil || g.Platform != PlatformOpenAI || len(g.OpenCodeRoutes) == 0 {
+func (g *Group) ResolveCrossPlatformRoute(model, endpoint string) CompositeRouteDecision {
+	if g == nil || g.Platform != PlatformOpenAI || g.RequireOAuthOnly || len(g.CrossPlatformRoutes) == 0 {
 		return CompositeRouteDecision{}
 	}
 	model = strings.TrimSpace(model)
-	route, ok := matchCompositeRoute(g.OpenCodeRoutes, model, endpoint)
+	route, ok := matchCompositeRoute(g.CrossPlatformRoutes, model, endpoint)
 	if !ok {
 		return CompositeRouteDecision{GroupID: g.ID, PublicModel: model, Endpoint: endpoint}
 	}
 	return CompositeRouteDecision{
 		Matched: true, Source: CompositeRouteSourceExplicit, GroupID: g.ID,
-		PublicModel: model, Endpoint: endpoint, TargetPlatform: PlatformOpenCodeGo,
+		PublicModel: model, Endpoint: endpoint, TargetPlatform: route.TargetPlatform,
 		UpstreamModel: route.UpstreamModel, Route: &route,
 	}
 }
 
 // Prefix patterns are not concrete catalog entries. Expose only public IDs,
 // never the target account's whitelist or private upstream model names.
-func (g *Group) OpenCodePublicModels(endpoint string) []string {
+func (g *Group) CrossPlatformPublicModels(endpoint string) []string {
 	var ids []string
 	if g != nil && g.Platform == PlatformOpenAI {
-		for _, route := range g.OpenCodeRoutes {
-			if route.MatchType == CompositeRouteMatchExact && (endpoint == "" || route.Endpoint == CompositeRouteEndpointAny || route.Endpoint == endpoint) {
+		for _, route := range g.CrossPlatformRoutes {
+			if route.TargetPlatform != PlatformTypeSafe && route.MatchType == CompositeRouteMatchExact && (endpoint == "" || route.Endpoint == CompositeRouteEndpointAny || route.Endpoint == endpoint) {
 				ids = append(ids, route.PublicModel)
 			}
 		}

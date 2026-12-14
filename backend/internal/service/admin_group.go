@@ -84,6 +84,7 @@ func (s *adminServiceImpl) validateSimpleModeGroupAccess(group *Group) error {
 
 func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error) {
 	platform = strings.TrimSpace(platform)
+	var routedTarget bool
 	if id > 0 {
 		group, err := s.groupRepo.GetByIDLite(ctx, id)
 		if err != nil {
@@ -92,12 +93,18 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 		if platform == "" {
 			platform = group.Platform
 		}
+		routedTarget = group.Platform == PlatformOpenAI && platform != PlatformOpenAI && isConcreteRequestPlatform(platform)
 	}
 	if platform == "" {
 		platform = PlatformAnthropic
 	}
 
-	candidates := defaultModelsListCandidateIDs(platform)
+	// The cross-platform picker supplies its own provider defaults. Only suggest
+	// additional models actually exposed by bound accounts, not Claude fallbacks.
+	var candidates []string
+	if !routedTarget {
+		candidates = defaultModelsListCandidateIDs(platform)
+	}
 	if id <= 0 || s.accountRepo == nil {
 		return candidates, nil
 	}
@@ -148,7 +155,7 @@ func (s *adminServiceImpl) ListCompositeRoutes(ctx context.Context, groupID int6
 	}
 	visible := make([]CompositeModelRoute, 0, len(routes))
 	for _, route := range routes {
-		if validOpenCodeRoute(route) {
+		if validCrossPlatformRoute(route) {
 			visible = append(visible, route)
 		}
 	}
@@ -170,7 +177,7 @@ func (s *adminServiceImpl) CreateCompositeRoute(ctx context.Context, groupID int
 	if err := s.compositeRouteRepo.Create(ctx, route); err != nil {
 		return nil, err
 	}
-	s.invalidateOpenCodeRoutes(ctx, group)
+	s.invalidateCrossPlatformRoutes(ctx, group)
 	return route, nil
 }
 
@@ -195,7 +202,7 @@ func (s *adminServiceImpl) UpdateCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.compositeRouteRepo.Update(ctx, route); err != nil {
 		return nil, err
 	}
-	s.invalidateOpenCodeRoutes(ctx, group)
+	s.invalidateCrossPlatformRoutes(ctx, group)
 	return route, nil
 }
 
@@ -215,7 +222,7 @@ func (s *adminServiceImpl) DeleteCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.compositeRouteRepo.Delete(ctx, routeID); err != nil {
 		return err
 	}
-	s.invalidateOpenCodeRoutes(ctx, group)
+	s.invalidateCrossPlatformRoutes(ctx, group)
 	return nil
 }
 
@@ -234,9 +241,9 @@ func (s *adminServiceImpl) PreviewCompositeRoute(ctx context.Context, groupID in
 		}
 		preview := Group{ID: groupID, Platform: PlatformOpenAI}
 		if !group.RequireOAuthOnly {
-			preview.OpenCodeRoutes = OpenCodeRoutesForGroup(groupID, routes)
+			preview.CrossPlatformRoutes = CrossPlatformRoutesForGroup(groupID, routes)
 		}
-		decision := preview.ResolveOpenCodeRoute(input.Model, normalizeCompositeRouteEndpoint(input.Endpoint))
+		decision := preview.ResolveCrossPlatformRoute(input.Model, normalizeCompositeRouteEndpoint(input.Endpoint))
 		return &decision, nil
 	}
 	resolver := s.compositeResolver
@@ -264,7 +271,7 @@ func (s *adminServiceImpl) routeGroup(ctx context.Context, groupID int64) (*Grou
 	return group, nil
 }
 
-func (s *adminServiceImpl) invalidateOpenCodeRoutes(ctx context.Context, group *Group) {
+func (s *adminServiceImpl) invalidateCrossPlatformRoutes(ctx context.Context, group *Group) {
 	if group.Platform == PlatformOpenAI && s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, group.ID)
 	}
@@ -285,7 +292,7 @@ func (s *adminServiceImpl) compositeRouteBelongsToGroup(ctx context.Context, gro
 
 func compositeRouteFromInput(group *Group, input CompositeRouteInput) (*CompositeModelRoute, error) {
 	if group.Platform == PlatformOpenAI && strings.TrimSpace(input.UpstreamModel) == "" {
-		return nil, infraerrors.BadRequest("OPENCODE_MODEL_REQUIRED", "an OpenCode upstream model is required")
+		return nil, infraerrors.BadRequest("UPSTREAM_MODEL_REQUIRED", "a cross-platform upstream model is required")
 	}
 	input = normalizeCompositeRouteInput(input)
 	if input.PublicModel == "" {
@@ -308,8 +315,8 @@ func compositeRouteFromInput(group *Group, input CompositeRouteInput) (*Composit
 		Enabled:        input.Enabled,
 		Notes:          input.Notes,
 	}
-	if group.Platform == PlatformOpenAI && (group.RequireOAuthOnly || !validOpenCodeRoute(*route)) {
-		return nil, infraerrors.BadRequest("INVALID_OPENCODE_ROUTE", "OpenAI groups require an OpenCode text route, a literal model or prefix, and API key accounts enabled")
+	if group.Platform == PlatformOpenAI && (group.RequireOAuthOnly || !validCrossPlatformRoute(*route)) {
+		return nil, infraerrors.BadRequest("INVALID_CROSS_PLATFORM_ROUTE", "select another provider, a supported text endpoint and a literal upstream model; OAuth-only groups cannot use cross-platform routes")
 	}
 	return route, nil
 }

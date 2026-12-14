@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenCodeRouteAuthRoundtrip(t *testing.T) {
+func TestCrossPlatformRouteAuthRoundtrip(t *testing.T) {
 	const id = int64(7)
-	group := &Group{ID: id, Platform: PlatformOpenAI, OpenCodeRoutes: OpenCodeRoutesForGroup(id, []CompositeModelRoute{
-		{GroupID: id, Enabled: true, PublicModel: "gpt-6.", MatchType: "prefix", Endpoint: "responses", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "glm-5.3"},
+	group := &Group{ID: id, Platform: PlatformOpenAI, CrossPlatformRoutes: CrossPlatformRoutesForGroup(id, []CompositeModelRoute{
+		{GroupID: id, Enabled: true, PublicModel: "gpt-6.", MatchType: "prefix", Endpoint: "responses", TargetPlatform: PlatformGrok, UpstreamModel: "grok-4.7"},
 		{GroupID: id, Enabled: true, PublicModel: "gpt-6-astra", MatchType: "exact", Endpoint: "any", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "kimi-k3"},
 		{GroupID: id + 1, Enabled: true, PublicModel: "gpt-6.1-sol", MatchType: "exact", Endpoint: "any", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "wrong-group"},
 	})}
@@ -22,8 +22,8 @@ func TestOpenCodeRouteAuthRoundtrip(t *testing.T) {
 	var snapshot APIKeyAuthSnapshot
 	require.NoError(t, json.Unmarshal(payload, &snapshot))
 	g := svc.snapshotToAPIKey("test", &snapshot).Group
-	require.Equal(t, "glm-5.3", g.ResolveOpenCodeRoute("gpt-6.1-sol", "responses").UpstreamModel)
-	require.False(t, g.ResolveOpenCodeRoute("gpt-6.1-sol", "chat_completions").Matched)
+	require.Equal(t, PlatformGrok, g.ResolveCrossPlatformRoute("gpt-6.1-sol", "responses").TargetPlatform)
+	require.False(t, g.ResolveCrossPlatformRoute("gpt-6.1-sol", "chat_completions").Matched)
 	require.Equal(t, []string{"gpt-6-astra"}, openAIConfiguredCodexModelIDsForGroup(nil, g))
 }
 

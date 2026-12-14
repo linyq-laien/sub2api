@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // v29: explicit OpenAI → OpenCode routes
+const apiKeyAuthSnapshotVersion = 30 // v30: OpenAI groups can route to all registered providers
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -415,7 +415,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			FallbackGroupID:                 apiKey.Group.FallbackGroupID,
 			FallbackGroupIDOnInvalidRequest: apiKey.Group.FallbackGroupIDOnInvalidRequest,
 			ModelRouting:                    apiKey.Group.ModelRouting,
-			OpenCodeRoutes:                  apiKey.Group.OpenCodeRoutes,
+			CrossPlatformRoutes:             apiKey.Group.CrossPlatformRoutes,
 			ModelRoutingEnabled:             apiKey.Group.ModelRoutingEnabled,
 			MCPXMLInject:                    apiKey.Group.MCPXMLInject,
 			SupportedModelScopes:            apiKey.Group.SupportedModelScopes,
@@ -548,7 +548,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			RequirePrivacySet:               snapshot.Group.RequirePrivacySet,
 		}
 		if s.cfg == nil || s.cfg.RunMode != config.RunModeSimple {
-			apiKey.Group.OpenCodeRoutes = snapshot.Group.OpenCodeRoutes
+			apiKey.Group.CrossPlatformRoutes = snapshot.Group.CrossPlatformRoutes
 		}
 	}
 	s.compileAPIKeyIPRules(apiKey)

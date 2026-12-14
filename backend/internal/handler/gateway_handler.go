@@ -1418,7 +1418,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	// Get available models from account configurations for the selected group platform.
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
 	if platform == service.PlatformOpenAI && apiKey != nil {
-		if ids := apiKey.Group.OpenCodePublicModels(""); len(ids) > 0 {
+		if ids := apiKey.Group.CrossPlatformPublicModels(""); len(ids) > 0 {
 			availableModels = mergeModelIDs(modelListingSource(platform, availableModels, openai.DefaultModelIDs()), ids)
 		}
 	}

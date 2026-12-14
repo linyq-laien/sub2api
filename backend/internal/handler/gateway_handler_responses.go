@@ -130,7 +130,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ImageGenerationPermissionMessage())
 		return
 	}
-	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite &&
+	if apiKey.Group != nil && (apiKey.Group.Platform == service.PlatformComposite || apiKey.Group.Platform == service.PlatformOpenAI) &&
 		service.IsExplicitImageGenerationIntentValidated("/v1/responses", reqModel, body) &&
 		!service.GroupAllowsImageGeneration(apiKey.Group) {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)

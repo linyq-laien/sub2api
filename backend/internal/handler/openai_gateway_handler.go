@@ -211,7 +211,7 @@ func resolveOpenAIMessagesDispatchMappedModel(c *gin.Context, apiKey *service.AP
 	if apiKey == nil || apiKey.Group == nil {
 		return ""
 	}
-	if apiKey.Group.Platform == service.PlatformOpenAI && c != nil && c.Request != nil && openAICompatibleRequestPlatform(c.Request.Context(), apiKey) == service.PlatformOpenCodeGo {
+	if apiKey.Group.Platform == service.PlatformOpenAI && c != nil && c.Request != nil && openAICompatibleRequestPlatform(c.Request.Context(), apiKey) != service.PlatformOpenAI {
 		return ""
 	}
 	// composite 解析到 grok/CN/OpenCode 目标时调度级映射不适用（Group 级映射的
@@ -3116,10 +3116,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
 	wsRouteModel := reqModel
-	if apiKey.Group.ResolveOpenCodeRoute(reqModel, service.CompositeRouteEndpointResponses).Matched {
+	if apiKey.Group.ResolveCrossPlatformRoute(reqModel, service.CompositeRouteEndpointResponses).Matched {
 		// An OpenCode API key cannot serve the WSv2 transport. Never silently
 		// send a routed model to an OpenAI account instead.
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "OpenCode routes require HTTP POST /v1/responses, not WebSocket")
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Cross-platform routes require HTTP POST /v1/responses, not WebSocket")
 		return
 	}
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
@@ -3693,7 +3693,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				setOpsRequestContext(c, model, true)
 				routeModel := model
-				if model != reqModel && apiKey.Group.ResolveOpenCodeRoute(model, service.CompositeRouteEndpointResponses).Matched {
+				if model != reqModel && apiKey.Group.ResolveCrossPlatformRoute(model, service.CompositeRouteEndpointResponses).Matched {
 					return "", newOpenAIWSUnsupportedModelSwitchError(model)
 				}
 				if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {

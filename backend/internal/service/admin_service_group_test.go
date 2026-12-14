@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
@@ -2003,7 +2004,7 @@ func TestAdminService_UpdateGroup_InvalidRequestFallbackAllowsAntigravity(t *tes
 	require.Equal(t, fallbackID, *repo.updated.FallbackGroupIDOnInvalidRequest)
 }
 
-func TestAdminService_OpenAIRoutesRequireExplicitOpenCodeTextTarget(t *testing.T) {
+func TestAdminService_OpenAIRoutesRequireExplicitCrossPlatformTarget(t *testing.T) {
 	groupRepo := &groupRepoStubForAdmin{
 		getByID: &Group{ID: 7, Platform: PlatformOpenAI},
 	}
@@ -2014,6 +2015,10 @@ func TestAdminService_OpenAIRoutesRequireExplicitOpenCodeTextTarget(t *testing.T
 	for _, invalid := range []CompositeRouteInput{
 		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenAI, UpstreamModel: "glm-5.3"},
 		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenCodeGo},
+		{PublicModel: "gpt-6", TargetPlatform: PlatformComposite, UpstreamModel: "glm-5.3"},
+		{PublicModel: "gpt-6", TargetPlatform: "unknown", UpstreamModel: "x"},
+		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "gemini-3-pro"},
+		{PublicModel: "gpt-6", TargetPlatform: PlatformTypeSafe, UpstreamModel: "jev-latest", Endpoint: CompositeRouteEndpointMessages},
 		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "glm-5.3", Endpoint: CompositeRouteEndpointImages},
 	} {
 		_, err := svc.CreateCompositeRoute(ctx, 7, invalid)
@@ -2041,6 +2046,31 @@ func TestAdminService_OpenAIRoutesRequireExplicitOpenCodeTextTarget(t *testing.T
 	require.Equal(t, []int64{7, 7, 7}, invalidator.groupIDs)
 }
 
+func TestAdminService_OpenAIRouteProviderCatalog(t *testing.T) {
+	for _, platform := range domain.ConcretePlatformIDs() {
+		if platform == PlatformOpenAI {
+			continue
+		}
+		t.Run(platform, func(t *testing.T) {
+			group := &Group{ID: 7, Platform: PlatformOpenAI}
+			svc := &adminServiceImpl{groupRepo: &groupRepoStubForAdmin{getByID: group}, compositeRouteRepo: &compositeRouteRepoStubForAdmin{nextID: 1}}
+			model := "gemini-3-pro"
+			if platform == PlatformOpenCodeGo {
+				model = "deepseek-v4.1-flash"
+			} else if platform == PlatformTypeSafe {
+				model = "jev-latest"
+			}
+			input := CompositeRouteInput{PublicModel: "alias", TargetPlatform: platform, UpstreamModel: model, Enabled: true}
+			ctx := context.Background()
+			_, err := svc.CreateCompositeRoute(ctx, group.ID, input)
+			require.NoError(t, err)
+			decision, err := svc.PreviewCompositeRoute(ctx, group.ID, CompositeRoutePreviewRequest{Model: input.PublicModel})
+			require.NoError(t, err)
+			require.Equal(t, platform, decision.TargetPlatform)
+			require.Equal(t, model, decision.UpstreamModel)
+		})
+	}
+}
 func TestAdminService_CreateCompositeRoute_NormalizesAndPersists(t *testing.T) {
 	groupRepo := &groupRepoStubForAdmin{
 		getByID: &Group{ID: 7, Platform: PlatformComposite},

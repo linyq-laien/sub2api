@@ -437,10 +437,14 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 	checkCompositeDispatch(t, upstream, w)
 }
 
-func TestOpenAIGroupRoutesGPT6ToBoundOpenCodeAccount(t *testing.T) {
+func TestOpenAIGroupRoutesGPT6ToBoundPlatformAccounts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	group := &service.Group{ID: compositeDispatchGroupID, Platform: service.PlatformOpenAI, Status: service.StatusActive}
-	group.OpenCodeRoutes = []service.CompositeModelRoute{
+	group.CrossPlatformRoutes = []service.CompositeModelRoute{
+		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6-grok", MatchType: "exact", Endpoint: "any", TargetPlatform: service.PlatformGrok, UpstreamModel: "grok-4.7"},
+		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6-ollama", MatchType: "exact", Endpoint: "any", TargetPlatform: service.PlatformOllama, UpstreamModel: "gpt-oss:120b"},
+		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6-cloud", MatchType: "exact", Endpoint: "any", TargetPlatform: service.PlatformOllamaCloud, UpstreamModel: "gpt-oss:120b"},
+		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6-claude", MatchType: "exact", Endpoint: "any", TargetPlatform: service.PlatformAnthropic, UpstreamModel: "claude-sonnet-4-5"},
 		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6", MatchType: "prefix", Endpoint: "any", TargetPlatform: service.PlatformOpenCodeGo, UpstreamModel: "deepseek-v4-flash"},
 		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6-astra", MatchType: "exact", Endpoint: "any", TargetPlatform: service.PlatformOpenCodeGo, UpstreamModel: "glm-5.3"},
 	}
@@ -450,12 +454,21 @@ func TestOpenAIGroupRoutesGPT6ToBoundOpenCodeAccount(t *testing.T) {
 			Credentials: map[string]any{"api_key": token, "base_url": compositeDispatchOpenCodeBase, "api_protocol": "chat_completions"},
 			GroupIDs:    []int64{gid}, AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: gid, Priority: 1}}}
 	}
+	cloud := account(6, group.ID, service.PlatformOllamaCloud, "ollama-cloud")
+	cloud.Extra = map[string]any{service.OllamaCloudAllowedModelsExtraKey: []any{"gpt-oss:120b"}}
 	repo := &compositeDispatchAccountRepo{accounts: []service.Account{
 		account(1, group.ID, service.PlatformOpenAI, "openai"),
 		account(2, group.ID+1, service.PlatformOpenCodeGo, "wrong-group"),
 		account(3, group.ID, service.PlatformOpenCodeGo, "opencode"),
+		account(4, group.ID, service.PlatformGrok, "grok"),
+		account(5, group.ID, service.PlatformOllama, "ollama"),
+		cloud,
+		account(7, group.ID, service.PlatformAnthropic, "anthropic"),
 	}}
 	for _, tc := range []struct{ model, target, token string }{
+		{"gpt-6-grok", "grok-4.7", "grok"},
+		{"gpt-6-ollama", "gpt-oss:120b", "ollama"},
+		{"gpt-6-cloud", "gpt-oss:120b", "ollama-cloud"},
 		{"gpt-6-astra", "glm-5.3", "opencode"}, {"gpt-6.1-sol", "deepseek-v4-flash", "opencode"}, {"gpt-5.6-sol", "gpt-5.6-sol", "openai"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
@@ -470,6 +483,18 @@ func TestOpenAIGroupRoutesGPT6ToBoundOpenCodeAccount(t *testing.T) {
 			require.Equal(t, tc.target, captured[0].model)
 		})
 	}
+	t.Run("native Anthropic gateway", func(t *testing.T) {
+		router, upstream := newCompositeDispatchRouter(group, key, repo)
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-6-claude","messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		captured := upstream.snapshot()
+		require.Len(t, captured, 1, w.Body.String())
+		require.Equal(t, int64(7), captured[0].accountID)
+		require.Equal(t, "claude-sonnet-4-5", captured[0].model)
+		require.True(t, strings.HasSuffix(captured[0].path, "/messages"))
+	})
 	t.Run("Responses uses the same OpenCode target", func(t *testing.T) {
 		router, upstream := newCompositeDispatchRouter(group, key, repo)
 		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-6-astra","input":"hi","stream":false}`))

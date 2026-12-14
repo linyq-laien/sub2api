@@ -250,9 +250,9 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 	if g := apiKey.Group; g != nil && g.Platform == service.PlatformOpenAI && !g.RequireOAuthOnly {
 		routes, err := NewCompositeModelRouteRepository(r.client).ListByGroup(ctx, g.ID, false)
 		if err != nil {
-			return nil, fmt.Errorf("load OpenCode routes: %w", err)
+			return nil, fmt.Errorf("load cross-platform routes: %w", err)
 		}
-		g.OpenCodeRoutes = service.OpenCodeRoutesForGroup(g.ID, routes)
+		g.CrossPlatformRoutes = service.CrossPlatformRoutesForGroup(g.ID, routes)
 	}
 	return apiKey, nil
 }
