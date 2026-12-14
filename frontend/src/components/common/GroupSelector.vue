@@ -4,6 +4,9 @@
       {{ t('admin.users.groups') }}
       <span class="font-normal text-gray-400">{{ t('common.selectedCount', { count: modelValue.length }) }}</span>
     </label>
+    <p v-if="platform === 'opencode_go' && !authStore.isSimpleMode" class="input-hint mb-2">
+      {{ t('admin.accounts.openCodeGroupHint') }}
+    </p>
     <div
       v-if="isSearchable"
       class="flex items-center gap-2 rounded-t-lg border border-b-0 border-gray-200 bg-gray-50 px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
@@ -100,6 +103,9 @@ const filteredGroups = computed(() => {
       result = result.filter(
         (g) => g.platform === 'antigravity' || g.platform === 'anthropic' || g.platform === 'gemini' || g.platform === 'composite'
       )
+    } else if (props.platform === 'opencode_go' && !authStore.isSimpleMode) {
+      result = result.filter((g) => g.platform === 'opencode_go' || g.platform === 'composite' ||
+        (g.platform === 'openai' && (!g.require_oauth_only || props.modelValue.includes(g.id))))
     } else {
       // 默认：只能选择同 platform 的分组；composite 分组可接收任意具体平台账号
       result = result.filter((g) => g.platform === props.platform || g.platform === 'composite')

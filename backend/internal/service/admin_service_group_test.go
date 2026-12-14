@@ -2003,22 +2003,42 @@ func TestAdminService_UpdateGroup_InvalidRequestFallbackAllowsAntigravity(t *tes
 	require.Equal(t, fallbackID, *repo.updated.FallbackGroupIDOnInvalidRequest)
 }
 
-func TestAdminService_CreateCompositeRoute_RejectsNonCompositeGroup(t *testing.T) {
+func TestAdminService_OpenAIRoutesRequireExplicitOpenCodeTextTarget(t *testing.T) {
 	groupRepo := &groupRepoStubForAdmin{
 		getByID: &Group{ID: 7, Platform: PlatformOpenAI},
 	}
 	routeRepo := &compositeRouteRepoStubForAdmin{}
 	svc := &adminServiceImpl{groupRepo: groupRepo, compositeRouteRepo: routeRepo}
 
-	_, err := svc.CreateCompositeRoute(context.Background(), 7, CompositeRouteInput{
-		PublicModel:    "router/gpt-5",
-		TargetPlatform: PlatformOpenAI,
-		Enabled:        true,
-	})
-
-	require.Error(t, err)
-	require.ErrorContains(t, err, "not a composite group")
+	ctx := context.Background()
+	for _, invalid := range []CompositeRouteInput{
+		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenAI, UpstreamModel: "glm-5.3"},
+		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenCodeGo},
+		{PublicModel: "gpt-6", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "glm-5.3", Endpoint: CompositeRouteEndpointImages},
+	} {
+		_, err := svc.CreateCompositeRoute(ctx, 7, invalid)
+		require.Error(t, err)
+	}
 	require.Nil(t, routeRepo.created)
+	invalidator := &authCacheInvalidatorStub{}
+	svc.authCacheInvalidator = invalidator
+	routeRepo.nextID = 42
+	input := CompositeRouteInput{PublicModel: "gpt-6.", MatchType: CompositeRouteMatchPrefix, TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "glm-5.3", Enabled: true}
+	_, err := svc.CreateCompositeRoute(ctx, 7, input)
+	require.NoError(t, err)
+	preview := CompositeRoutePreviewRequest{Model: "gpt-6.1-sol", Endpoint: CompositeRouteEndpointResponses}
+	decision, err := svc.PreviewCompositeRoute(ctx, 7, preview)
+	require.NoError(t, err)
+	require.Equal(t, PlatformOpenCodeGo, decision.TargetPlatform)
+	require.Equal(t, "glm-5.3", decision.UpstreamModel)
+	input.Enabled = false
+	_, err = svc.UpdateCompositeRoute(ctx, 7, 42, input)
+	require.NoError(t, err)
+	decision, err = svc.PreviewCompositeRoute(ctx, 7, preview)
+	require.NoError(t, err)
+	require.False(t, decision.Matched)
+	require.NoError(t, svc.DeleteCompositeRoute(ctx, 7, 42))
+	require.Equal(t, []int64{7, 7, 7}, invalidator.groupIDs)
 }
 
 func TestAdminService_CreateCompositeRoute_NormalizesAndPersists(t *testing.T) {

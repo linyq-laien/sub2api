@@ -728,11 +728,21 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+		if !ok || apiKey == nil || apiKey.Group == nil || c.Request == nil || c.Request.Method == http.MethodGet {
 			c.Next()
 			return
 		}
-		if c.Request == nil || c.Request.Method == http.MethodGet {
+		group := apiKey.Group
+		openCode := group.Platform == service.PlatformOpenAI && len(group.OpenCodeRoutes) > 0 && c.Request.Method == http.MethodPost
+		if openCode {
+			// Only the text handlers consume a resolved OpenCode target. Live,
+			// files and alpha/search must not be treated as Responses requests.
+			path := strings.TrimRight(c.Request.URL.Path, "/")
+			openCode = strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, "/responses") ||
+				strings.HasSuffix(path, "/responses/compact") || strings.HasSuffix(path, "/responses/input_tokens") ||
+				strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens")
+		}
+		if group.Platform != service.PlatformComposite && !openCode {
 			c.Next()
 			return
 		}
@@ -751,7 +761,18 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
 		if model != "" {
-			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			endpoint := compositeRouteEndpointForPath(c.Request.URL.Path)
+			var decision service.CompositeRouteDecision
+			if openCode {
+				decision = group.ResolveOpenCodeRoute(model, endpoint)
+				if !decision.Matched {
+					requestmodel.ResetRequestBody(c.Request, body)
+					c.Next()
+					return
+				}
+			} else {
+				decision, err = resolver.Resolve(c.Request.Context(), group.ID, model, endpoint)
+			}
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 				c.Abort()

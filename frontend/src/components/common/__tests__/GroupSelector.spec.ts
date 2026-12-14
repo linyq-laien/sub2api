@@ -30,6 +30,18 @@ describe('GroupSelector simple-mode binding policy', () => {
     expect(wrapper.text()).not.toContain('Composite')
   })
 
+  it('offers only eligible OpenAI groups for explicit OpenCode routes', async () => {
+    const wrapper = mountSelector()
+    await wrapper.setProps({ platform: 'opencode_go', groups: [...groups,
+      { id: 3, name: 'GPT', platform: 'openai' },
+      { id: 4, name: 'OAuth only', platform: 'openai', require_oauth_only: true }
+    ] })
+    expect(wrapper.text()).not.toContain('OAuth only')
+    expect(wrapper.text()).not.toContain('Basic')
+    await wrapper.get('input[value="3"]').setValue(true)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[[3]]])
+  })
+
   it('keeps composite groups available in advanced mode', () => {
     const wrapper = mountSelector()
     expect(wrapper.text()).toContain('Composite')

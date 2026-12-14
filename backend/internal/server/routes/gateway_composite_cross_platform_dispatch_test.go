@@ -70,11 +70,12 @@ type compositeDispatchUpstream struct {
 }
 
 type compositeDispatchCapturedRequest struct {
-	accountID int64
-	url       string
-	path      string
-	host      string
-	model     string
+	accountID     int64
+	url           string
+	path          string
+	host          string
+	model         string
+	authorization string
 }
 
 func (u *compositeDispatchUpstream) record(req *http.Request, accountID int64) {
@@ -83,11 +84,12 @@ func (u *compositeDispatchUpstream) record(req *http.Request, accountID int64) {
 		body, _ = io.ReadAll(req.Body)
 	}
 	captured := compositeDispatchCapturedRequest{
-		accountID: accountID,
-		url:       req.URL.String(),
-		path:      req.URL.Path,
-		host:      req.URL.Hostname(),
-		model:     gjson.GetBytes(body, "model").String(),
+		accountID:     accountID,
+		url:           req.URL.String(),
+		path:          req.URL.Path,
+		host:          req.URL.Hostname(),
+		model:         gjson.GetBytes(body, "model").String(),
+		authorization: req.Header.Get("Authorization"),
 	}
 	u.mu.Lock()
 	u.captured = append(u.captured, captured)
@@ -426,6 +428,73 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 			},
 		},
 	}
+	router, upstream := newCompositeDispatchRouter(group, apiKey, repo)
+	requestBody := `{"model":"` + compositeDispatchPublicModel + `","messages":[{"role":"user","content":"hi"}],"stream":false}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(requestBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	checkCompositeDispatch(t, upstream, w)
+}
+
+func TestOpenAIGroupRoutesGPT6ToBoundOpenCodeAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	group := &service.Group{ID: compositeDispatchGroupID, Platform: service.PlatformOpenAI, Status: service.StatusActive}
+	group.OpenCodeRoutes = []service.CompositeModelRoute{
+		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6", MatchType: "prefix", Endpoint: "any", TargetPlatform: service.PlatformOpenCodeGo, UpstreamModel: "deepseek-v4-flash"},
+		{GroupID: group.ID, Enabled: true, PublicModel: "gpt-6-astra", MatchType: "exact", Endpoint: "any", TargetPlatform: service.PlatformOpenCodeGo, UpstreamModel: "glm-5.3"},
+	}
+	key := &service.APIKey{ID: 4102, GroupID: &group.ID, Group: group, User: &service.User{ID: 4103, Status: service.StatusActive}}
+	account := func(id, gid int64, platform, token string) service.Account {
+		return service.Account{ID: id, Platform: platform, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 4,
+			Credentials: map[string]any{"api_key": token, "base_url": compositeDispatchOpenCodeBase, "api_protocol": "chat_completions"},
+			GroupIDs:    []int64{gid}, AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: gid, Priority: 1}}}
+	}
+	repo := &compositeDispatchAccountRepo{accounts: []service.Account{
+		account(1, group.ID, service.PlatformOpenAI, "openai"),
+		account(2, group.ID+1, service.PlatformOpenCodeGo, "wrong-group"),
+		account(3, group.ID, service.PlatformOpenCodeGo, "opencode"),
+	}}
+	for _, tc := range []struct{ model, target, token string }{
+		{"gpt-6-astra", "glm-5.3", "opencode"}, {"gpt-6.1-sol", "deepseek-v4-flash", "opencode"}, {"gpt-5.6-sol", "gpt-5.6-sol", "openai"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			router, upstream := newCompositeDispatchRouter(group, key, repo)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+tc.model+`","messages":[{"role":"user","content":"hi"}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			captured := upstream.snapshot()
+			require.Len(t, captured, 1, w.Body.String())
+			require.Equal(t, "Bearer "+tc.token, captured[0].authorization)
+			require.Equal(t, tc.target, captured[0].model)
+		})
+	}
+	t.Run("Responses uses the same OpenCode target", func(t *testing.T) {
+		router, upstream := newCompositeDispatchRouter(group, key, repo)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-6-astra","input":"hi","stream":false}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		captured := upstream.snapshot()
+		require.Len(t, captured, 1, w.Body.String())
+		require.Equal(t, "Bearer opencode", captured[0].authorization)
+		require.Equal(t, "glm-5.3", captured[0].model)
+		require.Equal(t, "/v1/chat/completions", captured[0].path)
+	})
+	t.Run("no fallback to OpenAI or another group", func(t *testing.T) {
+		router, upstream := newCompositeDispatchRouter(group, key, &compositeDispatchAccountRepo{accounts: repo.accounts[:2]})
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-6-astra","messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest, http.StatusServiceUnavailable}, w.Code, w.Body.String())
+		require.Empty(t, upstream.snapshot())
+	})
+}
+
+func newCompositeDispatchRouter(group *service.Group, apiKey *service.APIKey, repo *compositeDispatchAccountRepo) (*gin.Engine, *compositeDispatchUpstream) {
+	user := apiKey.User
 	groupRepo := &compositeDispatchGroupRepo{group: group}
 	upstream := &compositeDispatchUpstream{}
 
@@ -434,6 +503,7 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 	compositeResolver := service.NewCompositeRouteResolver(nil)
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.SimpleMode.GroupIsolation = true
 	cfg.Gateway.MaxBodySize = 1024 * 1024
 	cfg.Gateway.TextMaxBodySize = 1024 * 1024
 	cfg.Gateway.MaxAccountSwitches = 3
@@ -486,13 +556,11 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 		cfg,
 	)
 
-	requestBody := `{"model":"` + compositeDispatchPublicModel + `","messages":[{"role":"user","content":"hi"}],"stream":false}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(requestBody))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
+	return router, upstream
+}
 
-	router.ServeHTTP(w, req)
-
+func checkCompositeDispatch(t *testing.T, upstream *compositeDispatchUpstream, w *httptest.ResponseRecorder) {
+	t.Helper()
 	captured := upstream.snapshot()
 	require.NotEmpty(t, captured,
 		"composite CC request must be forwarded to an upstream, got status=%d body=%s", w.Code, w.Body.String())

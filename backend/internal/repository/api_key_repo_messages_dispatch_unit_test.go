@@ -70,10 +70,22 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesMessagesDispatchModelConfig_S
 		Status:  service.StatusActive,
 	}
 	require.NoError(t, repo.Create(ctx, key))
+	for _, enabled := range []bool{true, false} {
+		model := "gpt-6-astra"
+		if !enabled {
+			model = "gpt-6-sol"
+		}
+		require.NoError(t, NewCompositeModelRouteRepository(client).Create(ctx, &service.CompositeModelRoute{
+			GroupID: group.ID, PublicModel: model, MatchType: service.CompositeRouteMatchExact,
+			TargetPlatform: service.PlatformOpenCodeGo, UpstreamModel: "glm-5.3", Endpoint: service.CompositeRouteEndpointAny, Enabled: enabled,
+		}))
+	}
 
 	got, err := repo.GetByKeyForAuth(ctx, key.Key)
 	require.NoError(t, err)
 	require.Equal(t, key.Name, got.Name)
 	require.NotNil(t, got.Group)
 	require.Equal(t, group.MessagesDispatchModelConfig, got.Group.MessagesDispatchModelConfig)
+	require.Equal(t, "glm-5.3", got.Group.ResolveOpenCodeRoute("gpt-6-astra", service.CompositeRouteEndpointResponses).UpstreamModel)
+	require.False(t, got.Group.ResolveOpenCodeRoute("gpt-6-sol", service.CompositeRouteEndpointResponses).Matched)
 }

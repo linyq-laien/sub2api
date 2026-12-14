@@ -234,6 +234,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldProfitSafetyBuffer,
 				// OpenAI 选号从 ctx 分组读取隐私门，漏选会放行未设置隐私的账号。
 				group.FieldRequirePrivacySet,
+				group.FieldRequireOauthOnly,
 			)
 		}).
 		Only(ctx)
@@ -243,7 +244,17 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	apiKey := apiKeyEntityToService(m)
+	// Load once per auth cache miss. Never run composite ownership detection on
+	// ordinary OpenAI requests, or query the route table on every inference.
+	if g := apiKey.Group; g != nil && g.Platform == service.PlatformOpenAI && !g.RequireOAuthOnly {
+		routes, err := NewCompositeModelRouteRepository(r.client).ListByGroup(ctx, g.ID, false)
+		if err != nil {
+			return nil, fmt.Errorf("load OpenCode routes: %w", err)
+		}
+		g.OpenCodeRoutes = service.OpenCodeRoutesForGroup(g.ID, routes)
+	}
+	return apiKey, nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {

@@ -412,14 +412,14 @@
                 </span>
               </button>
               <button
-                v-if="!authStore.isSimpleMode && row.platform === 'composite'"
+                v-if="!authStore.isSimpleMode && (row.platform === 'composite' || row.platform === 'openai')"
                 data-testid="group-composite-routes"
                 @click="handleCompositeRoutes(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-cyan-600 dark:hover:bg-dark-700 dark:hover:text-cyan-400"
               >
                 <Icon name="swap" size="sm" />
                 <span class="text-xs">{{
-                  t("admin.groups.compositeRoutes.action")
+                  t(row.platform === 'openai' ? 'admin.groups.compositeRoutes.openCodeAction' : 'admin.groups.compositeRoutes.action')
                 }}</span>
               </button>
               <button
@@ -3808,7 +3808,7 @@
       :show="showCompositeRoutesModal"
       :title="
         compositeRoutesGroup
-          ? t('admin.groups.compositeRoutes.titleWithGroup', {
+          ? t(isOpenCodeRoute ? 'admin.groups.compositeRoutes.openCodeTitle' : 'admin.groups.compositeRoutes.titleWithGroup', {
               name: compositeRoutesGroup.name,
             })
           : t('admin.groups.compositeRoutes.title')
@@ -3816,6 +3816,9 @@
       width="wide"
       @close="closeCompositeRoutesModal"
     >
+      <p v-if="isOpenCodeRoute" class="mb-4 rounded-lg bg-purple-50 p-3 text-sm text-purple-700 dark:bg-purple-900/20 dark:text-purple-300">
+        {{ t(compositeRoutesGroup?.require_oauth_only ? 'admin.groups.compositeRoutes.oauthOnly' : 'admin.groups.compositeRoutes.openCodeHint') }}
+      </p>
       <div class="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]">
         <section class="min-w-0">
           <div class="mb-3 flex items-center justify-between gap-3">
@@ -3965,7 +3968,7 @@
                 type="text"
                 class="input"
                 required
-                placeholder="openrouter/gpt-5"
+                :placeholder="isOpenCodeRoute ? (compositeRouteForm.match_type === 'prefix' ? 'gpt-6.' : 'gpt-6-astra') : 'openrouter/gpt-5'"
               />
             </div>
 
@@ -4022,9 +4025,14 @@
                 v-model.trim="compositeRouteForm.upstream_model"
                 type="text"
                 class="input"
-                placeholder="gpt-5"
+                :placeholder="isOpenCodeRoute ? 'glm-5.3' : 'gpt-5'"
+                :list="isOpenCodeRoute ? 'opencode-route-models' : undefined"
+                :required="isOpenCodeRoute"
               />
-              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              <datalist v-if="isOpenCodeRoute" id="opencode-route-models">
+                <option v-for="id in openCodeModels" :key="id" :value="id" />
+              </datalist>
+              <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t("admin.groups.compositeRoutes.upstreamModelHint") }}
               </p>
             </div>
@@ -4052,7 +4060,7 @@
               <button
                 type="submit"
                 class="btn btn-primary"
-                :disabled="compositeRouteSaving"
+                :disabled="compositeRouteSaving || (isOpenCodeRoute && compositeRoutesGroup?.require_oauth_only)"
               >
                 <Icon
                   v-if="!compositeRouteSaving"
@@ -4074,7 +4082,7 @@
                 v-model.trim="compositePreviewModel"
                 type="text"
                 class="input"
-                placeholder="openrouter/gpt-5"
+                :placeholder="isOpenCodeRoute ? 'gpt-6.1-sol' : 'openrouter/gpt-5'"
                 @keyup.enter="previewCompositeRoute"
               />
               <div class="flex gap-2">
@@ -4152,7 +4160,7 @@
                   v-else
                   class="text-gray-500 dark:text-gray-400"
                 >
-                  {{ compositePreviewDecision.reason }}
+                  {{ isOpenCodeRoute ? t('admin.groups.compositeRoutes.openCodeMiss') : compositePreviewDecision.reason }}
                 </div>
               </div>
             </div>
@@ -4193,6 +4201,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
+import { getModelsByPlatform } from "@/composables/useModelWhitelist";
 import { useI18n } from "vue-i18n";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
@@ -4557,9 +4566,11 @@ const platformFilterOptions = computed(() => [
   ...GROUP_PLATFORM_OPTIONS,
 ]);
 
-const compositeRoutePlatformOptions = computed(() => [
-  ...CONCRETE_PLATFORM_OPTIONS,
-]);
+const openCodeModels = getModelsByPlatform("opencode_go");
+const isOpenCodeRoute = computed(() => compositeRoutesGroup.value?.platform === "openai");
+const compositeRoutePlatformOptions = computed(() => isOpenCodeRoute.value
+  ? CONCRETE_PLATFORM_OPTIONS.filter((option) => option.value === "opencode_go")
+  : CONCRETE_PLATFORM_OPTIONS);
 
 const compositeRouteEndpointOptions = computed(() => [
   { value: "any", label: t("admin.groups.compositeRoutes.endpoints.any") },
@@ -4585,7 +4596,7 @@ const compositeRouteEndpointOptions = computed(() => [
   },
   { value: "images", label: t("admin.groups.compositeRoutes.endpoints.images") },
   { value: "gemini", label: t("admin.groups.compositeRoutes.endpoints.gemini") },
-]);
+].filter(({ value }) => !isOpenCodeRoute.value || !["embeddings", "images", "gemini"].includes(value)));
 
 const compositeRouteMatchOptions = computed(() => [
   { value: "exact", label: t("admin.groups.compositeRoutes.match.exact") },
@@ -6451,7 +6462,7 @@ const resetCompositeRouteForm = () => {
   compositeRouteEditingId.value = null;
   compositeRouteForm.public_model = "";
   compositeRouteForm.match_type = "exact";
-  compositeRouteForm.target_platform = "openai";
+  compositeRouteForm.target_platform = isOpenCodeRoute.value ? "opencode_go" : "openai";
   compositeRouteForm.upstream_model = "";
   compositeRouteForm.endpoint = "any";
   compositeRouteForm.priority = 100;

@@ -8,6 +8,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenCodeRouteAuthRoundtrip(t *testing.T) {
+	const id = int64(7)
+	group := &Group{ID: id, Platform: PlatformOpenAI, OpenCodeRoutes: OpenCodeRoutesForGroup(id, []CompositeModelRoute{
+		{GroupID: id, Enabled: true, PublicModel: "gpt-6.", MatchType: "prefix", Endpoint: "responses", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "glm-5.3"},
+		{GroupID: id, Enabled: true, PublicModel: "gpt-6-astra", MatchType: "exact", Endpoint: "any", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "kimi-k3"},
+		{GroupID: id + 1, Enabled: true, PublicModel: "gpt-6.1-sol", MatchType: "exact", Endpoint: "any", TargetPlatform: PlatformOpenCodeGo, UpstreamModel: "wrong-group"},
+	})}
+	svc := &APIKeyService{}
+	key := &APIKey{ID: 1, User: &User{ID: 1}, GroupID: &group.ID, Group: group}
+	payload, err := json.Marshal(svc.snapshotFromAPIKey(context.Background(), key))
+	require.NoError(t, err)
+	var snapshot APIKeyAuthSnapshot
+	require.NoError(t, json.Unmarshal(payload, &snapshot))
+	g := svc.snapshotToAPIKey("test", &snapshot).Group
+	require.Equal(t, "glm-5.3", g.ResolveOpenCodeRoute("gpt-6.1-sol", "responses").UpstreamModel)
+	require.False(t, g.ResolveOpenCodeRoute("gpt-6.1-sol", "chat_completions").Matched)
+	require.Equal(t, []string{"gpt-6-astra"}, openAIConfiguredCodexModelIDsForGroup(nil, g))
+}
+
 func TestAPIKeyAuthSnapshotGroupForceOpenAIFastRoundtrip(t *testing.T) {
 	groupID := int64(50)
 	apiKey := &APIKey{

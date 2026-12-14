@@ -138,32 +138,39 @@ func (s *adminServiceImpl) ListCompositeRoutes(ctx context.Context, groupID int6
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
 		return nil, err
 	}
-	if err := s.requireCompositeGroup(ctx, groupID); err != nil {
+	group, err := s.routeGroup(ctx, groupID)
+	if err != nil {
 		return nil, err
 	}
-	if s.compositeRouteRepo == nil {
-		return nil, fmt.Errorf("composite route repository is not configured")
+	routes, err := s.compositeRouteRepo.ListByGroup(ctx, groupID, true)
+	if err != nil || group.Platform != PlatformOpenAI {
+		return routes, err
 	}
-	return s.compositeRouteRepo.ListByGroup(ctx, groupID, true)
+	visible := make([]CompositeModelRoute, 0, len(routes))
+	for _, route := range routes {
+		if validOpenCodeRoute(route) {
+			visible = append(visible, route)
+		}
+	}
+	return visible, nil
 }
 
 func (s *adminServiceImpl) CreateCompositeRoute(ctx context.Context, groupID int64, input CompositeRouteInput) (*CompositeModelRoute, error) {
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
 		return nil, err
 	}
-	if err := s.requireCompositeGroup(ctx, groupID); err != nil {
+	group, err := s.routeGroup(ctx, groupID)
+	if err != nil {
 		return nil, err
 	}
-	if s.compositeRouteRepo == nil {
-		return nil, fmt.Errorf("composite route repository is not configured")
-	}
-	route, err := compositeRouteFromInput(groupID, input)
+	route, err := compositeRouteFromInput(group, input)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.compositeRouteRepo.Create(ctx, route); err != nil {
 		return nil, err
 	}
+	s.invalidateOpenCodeRoutes(ctx, group)
 	return route, nil
 }
 
@@ -171,18 +178,16 @@ func (s *adminServiceImpl) UpdateCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
 		return nil, err
 	}
-	if err := s.requireCompositeGroup(ctx, groupID); err != nil {
+	group, err := s.routeGroup(ctx, groupID)
+	if err != nil {
 		return nil, err
-	}
-	if s.compositeRouteRepo == nil {
-		return nil, fmt.Errorf("composite route repository is not configured")
 	}
 	if ok, err := s.compositeRouteBelongsToGroup(ctx, groupID, routeID); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, ErrCompositeRouteNotFound
 	}
-	route, err := compositeRouteFromInput(groupID, input)
+	route, err := compositeRouteFromInput(group, input)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +195,7 @@ func (s *adminServiceImpl) UpdateCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.compositeRouteRepo.Update(ctx, route); err != nil {
 		return nil, err
 	}
+	s.invalidateOpenCodeRoutes(ctx, group)
 	return route, nil
 }
 
@@ -197,26 +203,41 @@ func (s *adminServiceImpl) DeleteCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
 		return err
 	}
-	if err := s.requireCompositeGroup(ctx, groupID); err != nil {
+	group, err := s.routeGroup(ctx, groupID)
+	if err != nil {
 		return err
-	}
-	if s.compositeRouteRepo == nil {
-		return fmt.Errorf("composite route repository is not configured")
 	}
 	if ok, err := s.compositeRouteBelongsToGroup(ctx, groupID, routeID); err != nil {
 		return err
 	} else if !ok {
 		return ErrCompositeRouteNotFound
 	}
-	return s.compositeRouteRepo.Delete(ctx, routeID)
+	if err := s.compositeRouteRepo.Delete(ctx, routeID); err != nil {
+		return err
+	}
+	s.invalidateOpenCodeRoutes(ctx, group)
+	return nil
 }
 
 func (s *adminServiceImpl) PreviewCompositeRoute(ctx context.Context, groupID int64, input CompositeRoutePreviewRequest) (*CompositeRouteDecision, error) {
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
 		return nil, err
 	}
-	if err := s.requireCompositeGroup(ctx, groupID); err != nil {
+	group, err := s.routeGroup(ctx, groupID)
+	if err != nil {
 		return nil, err
+	}
+	if group.Platform == PlatformOpenAI {
+		routes, err := s.compositeRouteRepo.ListByGroup(ctx, groupID, false)
+		if err != nil {
+			return nil, err
+		}
+		preview := Group{ID: groupID, Platform: PlatformOpenAI}
+		if !group.RequireOAuthOnly {
+			preview.OpenCodeRoutes = OpenCodeRoutesForGroup(groupID, routes)
+		}
+		decision := preview.ResolveOpenCodeRoute(input.Model, normalizeCompositeRouteEndpoint(input.Endpoint))
+		return &decision, nil
 	}
 	resolver := s.compositeResolver
 	if resolver == nil {
@@ -229,15 +250,24 @@ func (s *adminServiceImpl) PreviewCompositeRoute(ctx context.Context, groupID in
 	return &decision, nil
 }
 
-func (s *adminServiceImpl) requireCompositeGroup(ctx context.Context, groupID int64) error {
+func (s *adminServiceImpl) routeGroup(ctx context.Context, groupID int64) (*Group, error) {
 	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if group.Platform != PlatformComposite {
-		return fmt.Errorf("group %d is not a composite group", groupID)
+	if group.Platform != PlatformComposite && group.Platform != PlatformOpenAI {
+		return nil, infraerrors.BadRequest("UNSUPPORTED_ROUTE_GROUP", "model routes require a composite or OpenAI group")
 	}
-	return nil
+	if s.compositeRouteRepo == nil {
+		return nil, fmt.Errorf("composite route repository is not configured")
+	}
+	return group, nil
+}
+
+func (s *adminServiceImpl) invalidateOpenCodeRoutes(ctx context.Context, group *Group) {
+	if group.Platform == PlatformOpenAI && s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, group.ID)
+	}
 }
 
 func (s *adminServiceImpl) compositeRouteBelongsToGroup(ctx context.Context, groupID, routeID int64) (bool, error) {
@@ -253,7 +283,10 @@ func (s *adminServiceImpl) compositeRouteBelongsToGroup(ctx context.Context, gro
 	return false, nil
 }
 
-func compositeRouteFromInput(groupID int64, input CompositeRouteInput) (*CompositeModelRoute, error) {
+func compositeRouteFromInput(group *Group, input CompositeRouteInput) (*CompositeModelRoute, error) {
+	if group.Platform == PlatformOpenAI && strings.TrimSpace(input.UpstreamModel) == "" {
+		return nil, infraerrors.BadRequest("OPENCODE_MODEL_REQUIRED", "an OpenCode upstream model is required")
+	}
 	input = normalizeCompositeRouteInput(input)
 	if input.PublicModel == "" {
 		return nil, fmt.Errorf("public_model is required")
@@ -264,8 +297,8 @@ func compositeRouteFromInput(groupID int64, input CompositeRouteInput) (*Composi
 	if input.Priority == 0 {
 		input.Priority = 100
 	}
-	return &CompositeModelRoute{
-		GroupID:        groupID,
+	route := &CompositeModelRoute{
+		GroupID:        group.ID,
 		PublicModel:    input.PublicModel,
 		MatchType:      input.MatchType,
 		TargetPlatform: input.TargetPlatform,
@@ -274,7 +307,11 @@ func compositeRouteFromInput(groupID int64, input CompositeRouteInput) (*Composi
 		Priority:       input.Priority,
 		Enabled:        input.Enabled,
 		Notes:          input.Notes,
-	}, nil
+	}
+	if group.Platform == PlatformOpenAI && (group.RequireOAuthOnly || !validOpenCodeRoute(*route)) {
+		return nil, infraerrors.BadRequest("INVALID_OPENCODE_ROUTE", "OpenAI groups require an OpenCode text route, a literal model or prefix, and API key accounts enabled")
+	}
+	return route, nil
 }
 
 func defaultModelsListCandidateIDs(platform string) []string {

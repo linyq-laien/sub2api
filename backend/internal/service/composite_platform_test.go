@@ -335,7 +335,7 @@ func TestCompositeConcretePlatformsIncludeOllamaCloud(t *testing.T) {
 	require.True(t, isConcreteRequestPlatform(PlatformOllamaCloud))
 	require.True(t, canCopyAccountsFromGroupPlatform(PlatformComposite, PlatformOllamaCloud))
 
-	route, err := compositeRouteFromInput(101, CompositeRouteInput{
+	route, err := compositeRouteFromInput(&Group{ID: 101, Platform: PlatformComposite}, CompositeRouteInput{
 		PublicModel:    "qwen3-coder",
 		TargetPlatform: PlatformOllamaCloud,
 	})

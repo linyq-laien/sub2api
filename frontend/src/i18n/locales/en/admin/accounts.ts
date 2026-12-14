@@ -884,6 +884,8 @@ export default {
       modelRestriction: 'Model Restriction (Optional)',
       modelWhitelist: 'Model Whitelist',
       modelMapping: 'Model Mapping',
+      openCodeGroupHint: 'You can also bind this account to OpenAI groups. Only their explicit OpenCode routes can select it.',
+      openCodeRouteHint: 'To use OpenCode credentials, go to Groups → OpenCode routes',
       fromModel: 'Request model',
       toModel: 'Target model',
       selectAllowedModels: 'Select allowed models. Leave empty to support all models.',

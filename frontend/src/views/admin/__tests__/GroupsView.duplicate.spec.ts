@@ -35,6 +35,8 @@ vi.mock('@/api/admin', () => ({
     groups: {
       list: listGroups,
       duplicate: duplicateGroup,
+      listCompositeRoutes: vi.fn().mockResolvedValue([]),
+      createCompositeRoute: vi.fn().mockResolvedValue({}),
       getModelAllowlistCandidates,
       getUsageSummary,
       getCapacitySummary,
@@ -228,6 +230,21 @@ describe('GroupsView duplicate action', () => {
     expect(duplicateGroup).toHaveBeenCalledWith(42)
     expect(showSuccess).toHaveBeenCalledWith('admin.groups.duplicateSuccess')
     expect(listGroups).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('saves a GPT alias with an OpenCode target on the original OpenAI group', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="group-composite-routes"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[placeholder="gpt-6-astra"]').setValue('gpt-6-astra')
+    await wrapper.get('input[list="opencode-route-models"]').setValue('glm-5.3')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(adminAPI.groups.createCompositeRoute).toHaveBeenCalledWith(42, expect.objectContaining({
+      public_model: 'gpt-6-astra', target_platform: 'opencode_go', upstream_model: 'glm-5.3', match_type: 'exact'
+    }))
     wrapper.unmount()
   })
 
