@@ -7,7 +7,10 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api'
-import { opsAPI, type OpsDashboardOverview, type OpsMetricThresholds, type OpsRealtimeTrafficSummary } from '@/api/admin/ops'
+import { opsAPI } from '@/api/admin/ops'
+import type { OpsAccountTraffic, OpsDashboardOverview, OpsMetricThresholds, OpsRealtimeTrafficSummary, OpsTrafficScope } from '@/api/admin/ops'
+import OpsAccountTrafficTable from './OpsAccountTrafficTable.vue'
+import { gatewayCodes, percent, trafficSummary } from '../utils/accountTraffic'
 import type { OpsRequestDetailsPreset } from './OpsRequestDetailsModal.vue'
 import { useAdminSettingsStore } from '@/stores'
 import { formatDateTimeLocalInput, formatNumber } from '@/utils/format'
@@ -17,6 +20,9 @@ type RealtimeWindow = '1min' | '5min' | '30min' | '1h'
 
 interface Props {
   overview?: OpsDashboardOverview | null
+  accountTraffic?: OpsAccountTraffic[] | null
+  trafficScope?: OpsTrafficScope | null
+  trafficFailed?: boolean
   platform: string
   groupId: number | null
   timeRange: string
@@ -39,6 +45,7 @@ interface Emits {
   (e: 'update:customTimeRange', startTime: string, endTime: string): void
   (e: 'refresh'): void
   (e: 'openRequestDetails', preset?: OpsRequestDetailsPreset): void
+  (e: 'openTrafficLog', id: number): void
   (e: 'openErrorDetails', kind: 'request' | 'upstream'): void
   (e: 'openSettings'): void
   (e: 'openAlertRules'): void
@@ -53,6 +60,20 @@ const { t } = useI18n()
 const adminSettingsStore = useAdminSettingsStore()
 
 const realtimeWindow = ref<RealtimeWindow>('1min')
+
+const viewToggle = ref<HTMLElement | null>(null)
+const showAccounts = ref(false)
+const focusCode = ref<502 | 503>(503)
+const accountPlatform = computed(() => props.platform || 'openai')
+const platformLabel = computed(() => CONCRETE_PLATFORM_OPTIONS.find(p => p.value === accountPlatform.value)?.label ?? (props.platform || 'OpenAI'))
+const traffic = computed(() => props.accountTraffic ? trafficSummary(props.accountTraffic) : null)
+
+function showTraffic(code: 502 | 503) {
+  focusCode.value = code
+  showAccounts.value = true
+  // On small screens the cards are well below the start of the account list.
+  viewToggle.value?.scrollIntoView?.({ block: 'nearest' })
+}
 
 const overview = computed(() => props.overview ?? null)
 const systemMetrics = computed(() => overview.value?.system_metrics ?? null)
@@ -109,7 +130,7 @@ function formatCustomTimeRangeLabel(startTime: string, endTime: string): string 
 const groups = ref<Array<{ id: number; name: string; platform: string }>>([])
 
 const platformOptions = computed(() => [
-  { value: '', label: t('common.all') },
+  { value: '', label: t('admin.ops.traffic.allPlatforms') },
   ...CONCRETE_PLATFORM_OPTIONS
 ])
 
@@ -135,7 +156,7 @@ const queryModeOptions = computed(() => [
 
 const groupOptions = computed(() => {
   const filtered = props.platform ? groups.value.filter((g) => g.platform === props.platform) : groups.value
-  return [{ value: null, label: t('common.all') }, ...filtered.map((g) => ({ value: g.id, label: g.name }))]
+  return [{ value: null, label: t('admin.ops.traffic.allGroups') }, ...filtered.map((g) => ({ value: g.id, label: g.name }))]
 })
 
 watch(
@@ -863,17 +884,21 @@ function handleToolbarRefresh() {
     <!-- Top Toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-100 pb-4 dark:border-dark-700">
       <div>
-        <h1 class="flex items-center gap-2 text-xl font-black text-gray-900 dark:text-white">
-          <svg class="h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
-            />
-          </svg>
-          {{ t('admin.ops.title') }}
-        </h1>
+        <div class="flex flex-wrap items-center gap-3">
+          <h1 class="flex items-center gap-2 text-xl font-black text-gray-900 dark:text-white">
+            <Icon name="chartBar" size="lg" class="text-blue-500" />
+            {{ t('admin.ops.title') }}
+          </h1>
+          <div ref="viewToggle" class="inline-flex scroll-mt-24 gap-0.5 rounded-lg bg-gray-100 p-0.5 text-xs font-semibold dark:bg-dark-900">
+            <button
+              v-for="view in ['overview', 'accounts'] as const" :key="view" type="button"
+              :data-testid="`ops-view-${view}`" :aria-pressed="showAccounts === (view === 'accounts')"
+              class="rounded-md px-2.5 py-1.5 transition-colors"
+              :class="showAccounts === (view === 'accounts') ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white'"
+              @click="showAccounts = view === 'accounts'"
+            >{{ view === 'overview' ? t('admin.ops.overview') : `${platformLabel} ${t('admin.ops.traffic.title')}` }}</button>
+          </div>
+        </div>
 
         <div v-if="!props.fullscreen" class="mt-1 flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
           <span class="flex items-center gap-1.5" :title="props.loading ? t('admin.ops.loadingText') : t('admin.ops.ready')">
@@ -991,7 +1016,13 @@ function handleToolbarRefresh() {
       </div>
     </div>
 
-    <div v-if="overview" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <OpsAccountTrafficTable
+      v-if="showAccounts" :key="`${accountPlatform}:${groupId}`"
+      :rows="accountTraffic" :summary="traffic" :failed="trafficFailed" :focus-code="focusCode" :fullscreen="fullscreen"
+      :platform-label="platformLabel" :scope="trafficScope" :error-threshold="thresholds?.request_error_rate_percent_max"
+      @retry="handleToolbarRefresh" @open-log="emit('openTrafficLog', $event)"
+    />
+    <div v-else-if="overview" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <!-- Left: Health + Realtime -->
       <div :class="['rounded-2xl bg-gray-50 dark:bg-dark-900 lg:col-span-5', props.fullscreen ? 'p-6' : 'p-4']">
         <div class="grid h-full grid-cols-1 gap-6 md:grid-cols-[200px_1fr] md:items-center">
@@ -1206,7 +1237,7 @@ function handleToolbarRefresh() {
         </div>
       </div>
 
-      <!-- Right: 6 cards (3 cols x 2 rows) -->
+      <!-- Overview metrics -->
       <div class="grid h-full grid-cols-1 content-center gap-4 sm:grid-cols-2 lg:col-span-7 lg:grid-cols-3">
         <!-- Card 1: Requests -->
         <div class="rounded-2xl bg-gray-50 p-4 dark:bg-dark-900" style="order: 1;">
@@ -1397,7 +1428,7 @@ function handleToolbarRefresh() {
               <span class="font-bold text-gray-900 dark:text-white">{{ formatNumber(overview.error_count_sla ?? 0) }}</span>
             </div>
             <div class="flex justify-between">
-              <span class="text-gray-500">{{ t('admin.ops.businessLimited') }}:</span>
+              <span class="text-gray-500">{{ t('admin.ops.businessLimited') }}</span>
               <span class="font-bold text-gray-900 dark:text-white">{{ formatNumber(overview.business_limited_count ?? 0) }}</span>
             </div>
           </div>
@@ -1447,9 +1478,34 @@ function handleToolbarRefresh() {
             </div>
           </div>
           <div class="mt-2 text-xs text-gray-500" data-testid="output-tps-samples">
-            {{ t('admin.ops.outputTpsSamples', { count: overview.output_tps == null ? '—' : formatNumber(overview.output_tps.sample_count) }) }}
+            {{ t('admin.ops.outputTpsSamples') }} {{ overview.output_tps == null ? '—' : formatNumber(overview.output_tps.sample_count) }}
           </div>
         </div>
+          <button
+            v-for="code in gatewayCodes" :key="code" type="button" :data-testid="`${accountPlatform}-${code}`"
+            class="group order-[8] flex flex-col rounded-2xl bg-gray-50 p-4 text-left tabular-nums transition hover:ring-1 hover:ring-primary-400 dark:bg-dark-900"
+            @click="showTraffic(code)"
+          >
+            <span class="flex w-full items-center justify-between gap-1 text-xs font-bold">
+              <span :class="code === 502 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'">{{ platformLabel }} · {{ code }}</span>
+              <span class="text-[10px] text-blue-500 group-hover:underline">{{ t('admin.ops.requestDetails.details') }}</span>
+            </span>
+            <template v-if="traffic">
+              <span class="mt-2 text-3xl font-black" :class="traffic[code].final || traffic[code].upstream ? (code === 502 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400') : 'text-gray-900 dark:text-white'">
+                {{ percent(traffic[code].final, traffic.total) }}
+              </span>
+              <span class="mt-2 flex w-full flex-wrap justify-between gap-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.ops.traffic.final') }}<b class="text-gray-800 dark:text-gray-100">{{ traffic[code].final.toLocaleString() }} / {{ traffic.total.toLocaleString() }}</b>
+              </span>
+              <span class="mt-1 flex w-full justify-between text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.ops.traffic.events') }}<b class="text-gray-800 dark:text-gray-100">{{ traffic[code].upstream.toLocaleString() }}</b>
+              </span>
+              <span class="mt-1 flex w-full justify-between text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.ops.traffic.accounts') }}<b class="text-gray-800 dark:text-gray-100">{{ traffic[code].accounts }} / {{ accountTraffic?.length }}</b>
+              </span>
+            </template>
+            <span v-else class="my-auto py-3 text-xs text-gray-500">{{ trafficFailed ? t('admin.ops.traffic.unavailable') : t('admin.ops.loadingText') }}</span>
+          </button>
       </div>
     </div>
 

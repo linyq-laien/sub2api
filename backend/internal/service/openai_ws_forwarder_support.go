@@ -339,6 +339,11 @@ func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx conte
 	message := extractOpenAISSEErrorMessage(payload)
 	status := openAIStreamFailureStatus(payload, message)
 	switch status {
+	case http.StatusServiceUnavailable:
+		if account != nil && account.IsOpenAIOAuth() {
+			s.handleOpenAIAccountUpstreamError(ctx, account, status, headers, payload, canonicalModel)
+			return true
+		}
 	case http.StatusUnauthorized, http.StatusTooManyRequests, 529:
 		s.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, headers, canonicalModel)
 		return true

@@ -13,6 +13,10 @@
       <OpsDashboardHeader
         v-else-if="opsEnabled"
         :overview="overview"
+        :account-traffic="accountTraffic"
+        :traffic-scope="trafficScope"
+        :traffic-failed="trafficFailed"
+        @open-traffic-log="openTrafficLog"
         :platform="platform"
         :group-id="groupId"
         :time-range="timeRange"
@@ -150,6 +154,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import {
   opsAPI,
   type OpsDashboardOverview,
+  type OpsAccountTraffic,
+  type OpsTrafficScope,
   type OpsErrorDistributionResponse,
   type OpsErrorTrendResponse,
   type OpsLatencyHistogramResponse,
@@ -157,6 +163,7 @@ import {
   type OpsMetricThresholds
 } from '@/api/admin/ops'
 import { useAdminSettingsStore, useAppStore } from '@/stores'
+import { parseTimeRangeMinutes } from './utils/opsFormatters'
 import OpsDashboardHeader from './components/OpsDashboardHeader.vue'
 import OpsDashboardSkeleton from './components/OpsDashboardSkeleton.vue'
 import OpsConcurrencyCard from './components/OpsConcurrencyCard.vue'
@@ -349,6 +356,9 @@ const syncQueryToRoute = useDebounceFn(async () => {
 }, 250)
 
 const overview = ref<OpsDashboardOverview | null>(null)
+const accountTraffic = ref<OpsAccountTraffic[] | null>(null)
+const trafficScope = ref<OpsTrafficScope | null>(null)
+const trafficFailed = ref(false)
 const metricThresholds = ref<OpsMetricThresholds | null>(null)
 
 const throughputTrend = ref<OpsThroughputTrendResponse | null>(null)
@@ -513,6 +523,12 @@ function onQueryModeChange(v: string | number | boolean | null) {
   if (typeof v !== 'string') return
   if (!allowedQueryModes.has(v as QueryMode)) return
   queryMode.value = v as QueryMode
+}
+
+function openTrafficLog(id: number) {
+  // Request detail includes the entire failover chain, not just the last provider.
+  errorDetailsType.value = 'request'
+  openError(id)
 }
 
 function openError(id: number) {
@@ -709,6 +725,28 @@ async function refreshErrorDistributionWithCancel(fetchSeq: number, signal: Abor
   }
 }
 
+async function refreshAccountTraffic(fetchSeq: number, signal: AbortSignal) {
+  trafficFailed.value = false
+  // Freeze both bounds for the drilldown, including when it opens between refreshes.
+  const { time_range, start_time, end_time, group_id } = buildApiParams()
+  const now = Date.now()
+  const scope: OpsTrafficScope = {
+    platform: platform.value || 'openai', group_id,
+    start_time: start_time ?? new Date(now - parseTimeRangeMinutes(time_range) * 60_000).toISOString(),
+    end_time: end_time ?? new Date(now).toISOString()
+  }
+  try {
+    const rows = await opsAPI.getAccountTraffic(scope, { signal })
+    if (fetchSeq !== dashboardFetchSeq) return
+    trafficScope.value = scope
+    accountTraffic.value = rows
+  } catch (err) {
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return
+    accountTraffic.value = null
+    trafficFailed.value = true
+  }
+}
+
 async function refreshDeferredPanels(fetchSeq: number, signal: AbortSignal) {
   if (!opsEnabled.value) return
   await Promise.all([
@@ -737,6 +775,8 @@ async function fetchData() {
 
   loading.value = true
   errorMessage.value = ''
+  // The raw account breakdown must not block the pre-aggregated overview.
+  void refreshAccountTraffic(fetchSeq, dashboardFetchController.signal)
   try {
     await Promise.all([
       refreshCoreSnapshotWithCancel(fetchSeq, dashboardFetchController.signal),
@@ -770,8 +810,9 @@ async function fetchData() {
 }
 
 watch(
-  () => [timeRange.value, platform.value, groupId.value, queryMode.value] as const,
+  () => [timeRange.value, platform.value, groupId.value, queryMode.value, customStartTime.value, customEndTime.value] as const,
   () => {
+    accountTraffic.value = null
     if (isApplyingRouteQuery.value) return
     if (opsEnabled.value) {
       fetchData()

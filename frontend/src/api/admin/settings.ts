@@ -1319,11 +1319,17 @@ export async function deleteAdminApiKey(): Promise<{ message: string }> {
 // ==================== Overload Cooldown Settings ====================
 
 /**
- * Overload cooldown settings interface (529 handling)
+ * Independent 529 and OpenAI OAuth 503 cooldown policies.
  */
 export interface OverloadCooldownSettings {
   enabled: boolean;
   cooldown_minutes: number;
+  openai_503?: {
+    enabled: boolean;
+    window_minutes: number;
+    failure_threshold: number;
+    cooldown_hours: number;
+  };
 }
 
 export async function getOverloadCooldownSettings(): Promise<OverloadCooldownSettings> {

@@ -27,6 +27,50 @@ export type OpsUpstreamErrorEvent = {
   reported_headers?: Record<string, string>
 }
 
+export interface OpsTrafficScope {
+  platform: string
+  group_id?: number
+  start_time: string
+  end_time: string
+}
+
+export interface OpsAccountTraffic extends OpsTrafficMetrics {
+  account_id: number
+  account_name: string
+  concurrency: number
+  in_use: number | null
+  state: 'enabled' | 'disabled' | 'limited' | 'paused' | 'paused_503'
+  pause_until?: string
+}
+
+export interface OpsModelTraffic extends OpsTrafficMetrics {
+  model: string
+  mapped_model?: string
+  cooldown_until?: string
+  runtime_blocked?: boolean
+}
+
+export interface OpsTrafficMetrics {
+  sla_failed: number
+  avg_duration_ms: number | null
+  avg_ttft_ms: number | null
+  last_success_at: string | null
+  last_failure_at: string | null
+  last_failure_id: number | null
+  success: number
+  failed: number
+  final_502: number
+  final_503: number
+  upstream_502: number
+  upstream_503: number
+  affected_502: number
+  affected_503: number
+  last_502_at?: string
+  last_503_at?: string
+  last_502_id?: number
+  last_503_id?: number
+}
+
 export interface OpsDashboardOverview {
   start_time: string
   end_time: string
@@ -1081,6 +1125,20 @@ export async function getErrorDistribution(
   return data
 }
 
+export async function getAccountTraffic(params: OpsTrafficScope, options: OpsRequestOptions = {}): Promise<OpsAccountTraffic[]> {
+  const { data } = await apiClient.get<OpsAccountTraffic[]>('/admin/ops/dashboard/account-traffic', {
+    params, signal: options.signal
+  })
+  return data
+}
+
+export async function getAccountModelTraffic(params: OpsTrafficScope & { account_id: number }, options: OpsRequestOptions = {}): Promise<OpsModelTraffic[]> {
+  const { data } = await apiClient.get<OpsModelTraffic[]>('/admin/ops/dashboard/account-traffic', {
+    params, signal: options.signal
+  })
+  return data
+}
+
 export async function getOpenAITokenStats(
   params: OpsOpenAITokenStatsParams,
   options: OpsRequestOptions = {}
@@ -1325,6 +1383,8 @@ export const opsAPI = {
   getLatencyHistogram,
   getErrorTrend,
   getErrorDistribution,
+  getAccountTraffic,
+  getAccountModelTraffic,
   getOpenAITokenStats,
   getConcurrencyStats,
   getUserConcurrencyStats,

@@ -2955,6 +2955,13 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 
 	// Slot acquired: no longer waiting in queue.
 	releaseWait()
+	if h.gatewayService.OpenAI503PauseActive(ctx, account) {
+		if accountReleaseFunc != nil {
+			accountReleaseFunc()
+		}
+		// Reuse the post-slot exclusion path; never replay on the paused account.
+		return nil, openAISlotAcquireProfitVetoed
+	}
 	// 分组利润控制：WaitPlan 排队成功后终检。排队期间账号倍率
 	// 可能上调，越线则释放槽位交由调用方排除重选，不绑定粘连。
 	latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
@@ -3716,6 +3723,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
+				if turn > 1 && h.gatewayService.OpenAI503PauseActive(wsAttemptCtx, account) {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account temporarily unavailable, please reconnect", nil)
+				}
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)

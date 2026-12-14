@@ -567,12 +567,27 @@ type BetaPolicySettings struct {
 	Rules []BetaPolicyRule `json:"rules"`
 }
 
-// OverloadCooldownSettings 529过载冷却配置
+// OpenAI503Settings counts distinct requests, not retries, per OAuth account.
+type OpenAI503Settings struct {
+	Enabled          bool `json:"enabled"`
+	WindowMinutes    int  `json:"window_minutes"`
+	FailureThreshold int  `json:"failure_threshold"`
+	CooldownHours    int  `json:"cooldown_hours"`
+}
+
+func (p OpenAI503Settings) valid() bool {
+	return p.WindowMinutes >= 1 && p.WindowMinutes <= 60 &&
+		p.FailureThreshold >= 2 && p.FailureThreshold <= 10000 &&
+		p.CooldownHours >= 1 && p.CooldownHours <= 168
+}
+
+// OverloadCooldownSettings keeps the 529 policy independent of the opt-in OAuth breaker.
 type OverloadCooldownSettings struct {
 	// Enabled 是否在收到529时暂停账号调度
 	Enabled bool `json:"enabled"`
 	// CooldownMinutes 冷却时长（分钟）
-	CooldownMinutes int `json:"cooldown_minutes"`
+	CooldownMinutes int                `json:"cooldown_minutes"`
+	OpenAI503       *OpenAI503Settings `json:"openai_503,omitempty"`
 }
 
 // RateLimit429CooldownSettings 429默认回避配置
@@ -615,6 +630,7 @@ func DefaultOverloadCooldownSettings() *OverloadCooldownSettings {
 	return &OverloadCooldownSettings{
 		Enabled:         true,
 		CooldownMinutes: 10,
+		OpenAI503:       &OpenAI503Settings{WindowMinutes: 15, FailureThreshold: 20, CooldownHours: 48},
 	}
 }
 

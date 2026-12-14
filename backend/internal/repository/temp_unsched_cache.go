@@ -36,6 +36,31 @@ var openAIAPIKeyHealthFailureScript = redis.NewScript(`
 	return {count, 0}
 `)
 
+// A retry (including an error + response.failed pair) must not refresh an
+// existing score. Only one worker consumes a completed window.
+var openAI503Script = redis.NewScript(`
+	local key = KEYS[1]
+	local now = redis.call('TIME')
+	local ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+	local seconds = tonumber(ARGV[2]) * 60
+	redis.call('ZREMRANGEBYSCORE', key, '-inf', ms - seconds * 1000)
+	if redis.call('ZADD', key, 'NX', ms, ARGV[1]) == 0 then
+		return 0
+	end
+	local count = redis.call('ZCARD', key)
+	if count >= tonumber(ARGV[3]) then
+		redis.call('DEL', key)
+	else
+		redis.call('EXPIRE', key, seconds)
+	end
+	return count
+`)
+
+func (c *tempUnschedCache) RecordOpenAI503(ctx context.Context, accountID int64, requestID string, windowMinutes, threshold int) (int64, error) {
+	key := fmt.Sprintf("openai_oauth_503:{%d}:%d:%d", accountID, windowMinutes, threshold)
+	return openAI503Script.Run(ctx, c.rdb, []string{key}, requestID, windowMinutes, threshold).Int64()
+}
+
 var tempUnschedSetScript = redis.NewScript(`
 	local key = KEYS[1]
 	local new_until = tonumber(ARGV[1])

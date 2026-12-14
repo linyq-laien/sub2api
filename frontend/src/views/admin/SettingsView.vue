@@ -163,7 +163,7 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
-          <!-- Overload Cooldown (529) Settings -->
+          <!-- Overload cooldown policies -->
           <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
@@ -186,6 +186,9 @@
                 {{ t("common.loading") }}
               </div>
 
+              <button v-else-if="overloadCooldownLoadFailed" type="button" class="btn btn-secondary btn-sm" @click="loadOverloadCooldownSettings">
+                {{ t('admin.settings.overloadCooldown.retryLoad') }}
+              </button>
               <template v-else>
                 <div class="flex items-center justify-between">
                   <div>
@@ -196,7 +199,7 @@
                       {{ t("admin.settings.overloadCooldown.enabledHint") }}
                     </p>
                   </div>
-                  <Toggle v-model="overloadCooldownForm.enabled" />
+                  <Toggle v-model="overloadCooldownForm.enabled" :aria-label="t('admin.settings.overloadCooldown.enabled')" />
                 </div>
 
                 <div
@@ -224,13 +227,43 @@
                   </div>
                 </div>
 
+                <div class="space-y-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+                  <div class="flex items-center justify-between gap-4">
+                    <div>
+                      <label for="openai-503-enabled" class="font-medium text-gray-900 dark:text-white">
+                        {{ t('admin.settings.overloadCooldown.openAI503') }}
+                      </label>
+                      <p class="text-sm text-gray-500 dark:text-gray-400">
+                        {{ t('admin.settings.overloadCooldown.openAI503Hint') }}
+                      </p>
+                    </div>
+                    <Toggle id="openai-503-enabled" v-model="overloadCooldownForm.openai_503.enabled" />
+                  </div>
+                  <template v-if="overloadCooldownForm.openai_503.enabled">
+                    <div class="grid gap-4 sm:grid-cols-3">
+                      <label v-for="field in overload503Fields" :key="field.key" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        {{ t(field.label) }}
+                        <input
+                          v-model.number="overloadCooldownForm.openai_503[field.key]"
+                          type="number" required :min="field.min" :max="field.max" step="1"
+                          :name="field.key" class="input mt-2 w-full"
+                        />
+                        <span class="mt-1 block text-xs font-normal text-gray-500 dark:text-gray-400">{{ field.min }}–{{ field.max }}</span>
+                      </label>
+                    </div>
+                    <p class="text-sm text-amber-700 dark:text-amber-400">
+                      {{ t('admin.settings.overloadCooldown.openAI503Warning') }}
+                    </p>
+                  </template>
+                </div>
                 <div
                   class="flex justify-end border-t border-gray-100 pt-4 dark:border-dark-700"
                 >
                   <button
                     type="button"
+                    data-testid="overload-cooldown-save"
                     @click="saveOverloadCooldownSettings"
-                    :disabled="overloadCooldownSaving"
+                    :disabled="overloadCooldownSaving || (overloadCooldownForm.openai_503.enabled && !overload503Valid)"
                     class="btn btn-primary btn-sm"
                   >
                     <svg
@@ -9176,13 +9209,25 @@ const opencodeGoUsageForm = reactive({
   debounce_minutes: 1,
 });
 
-// Overload Cooldown (529) 状态
+// Overload cooldown policies
 const overloadCooldownLoading = ref(true);
+const overloadCooldownLoadFailed = ref(false);
 const overloadCooldownSaving = ref(false);
+const overload503Defaults = { enabled: false, window_minutes: 15, failure_threshold: 20, cooldown_hours: 48 };
 const overloadCooldownForm = reactive({
   enabled: true,
   cooldown_minutes: 10,
+  openai_503: { ...overload503Defaults },
 });
+const overload503Fields = [
+  { key: 'window_minutes', label: 'admin.settings.overloadCooldown.windowMinutes', min: 1, max: 60 },
+  { key: 'failure_threshold', label: 'admin.settings.overloadCooldown.failureThreshold', min: 2, max: 10000 },
+  { key: 'cooldown_hours', label: 'admin.settings.overloadCooldown.cooldownHours', min: 1, max: 168 },
+] as const;
+const overload503Valid = computed(() => overload503Fields.every(({ key, min, max }) => {
+  const value = overloadCooldownForm.openai_503[key];
+  return Number.isInteger(value) && value >= min && value <= max;
+}));
 
 // Rate Limit Cooldown (429) 状态
 const rateLimit429CooldownLoading = ref(true);
@@ -12148,8 +12193,9 @@ async function loadOverloadCooldownSettings() {
   try {
     const settings = await adminAPI.settings.getOverloadCooldownSettings();
     Object.assign(overloadCooldownForm, settings);
+    overloadCooldownLoadFailed.value = false;
   } catch (_error: unknown) {
-    // Silent fail - settings will use defaults
+    overloadCooldownLoadFailed.value = true;
   } finally {
     overloadCooldownLoading.value = false;
   }
@@ -12161,6 +12207,7 @@ async function saveOverloadCooldownSettings() {
     const updated = await adminAPI.settings.updateOverloadCooldownSettings({
       enabled: overloadCooldownForm.enabled,
       cooldown_minutes: overloadCooldownForm.cooldown_minutes,
+      openai_503: overload503Valid.value ? { ...overloadCooldownForm.openai_503 } : { ...overload503Defaults },
     });
     Object.assign(overloadCooldownForm, updated);
     appStore.showSuccess(t("admin.settings.overloadCooldown.saved"));

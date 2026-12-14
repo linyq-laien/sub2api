@@ -459,10 +459,11 @@ type LoginAgreementDocument struct {
 	ContentMD string `json:"content_md"`
 }
 
-// OverloadCooldownSettings 529过载冷却配置 DTO
+// OverloadCooldownSettings 过载冷却配置 DTO
 type OverloadCooldownSettings struct {
-	Enabled         bool `json:"enabled"`
-	CooldownMinutes int  `json:"cooldown_minutes"`
+	Enabled         bool                       `json:"enabled"`
+	CooldownMinutes int                        `json:"cooldown_minutes"`
+	OpenAI503       *service.OpenAI503Settings `json:"openai_503"`
 }
 
 // RateLimit429CooldownSettings 429默认回避配置 DTO

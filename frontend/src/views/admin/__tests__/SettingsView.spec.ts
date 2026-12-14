@@ -15,6 +15,7 @@ const {
   updateWebSearchEmulationConfig,
   getAdminApiKey,
   getOverloadCooldownSettings,
+  updateOverloadCooldownSettings,
   getRateLimit429CooldownSettings,
   updateRateLimit429CooldownSettings,
   getPanelRateLimitSettings,
@@ -43,6 +44,7 @@ const {
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
   getOverloadCooldownSettings: vi.fn(),
+  updateOverloadCooldownSettings: vi.fn(),
   getRateLimit429CooldownSettings: vi.fn(),
   updateRateLimit429CooldownSettings: vi.fn(),
   getPanelRateLimitSettings: vi.fn().mockResolvedValue({
@@ -90,6 +92,7 @@ vi.mock("@/api", () => ({
       updateWebSearchEmulationConfig,
       getAdminApiKey,
       getOverloadCooldownSettings,
+      updateOverloadCooldownSettings,
       getRateLimit429CooldownSettings,
       updateRateLimit429CooldownSettings,
       getPanelRateLimitSettings,
@@ -764,6 +767,29 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ compact_home_enabled: true }),
     );
+  });
+
+  it('keeps 503 independent from 529, blocks a single-hit threshold and saves valid settings', async () => {
+    getOverloadCooldownSettings.mockResolvedValueOnce({ enabled: false, cooldown_minutes: 10 });
+    updateOverloadCooldownSettings.mockImplementationOnce(async (payload) => payload);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    await wrapper.get('#openai-503-enabled').setValue(true);
+    const save = wrapper.get('[data-testid="overload-cooldown-save"]');
+    const threshold = wrapper.get('input[name="failure_threshold"]');
+    await threshold.setValue('1');
+    expect(save.attributes('disabled')).toBeDefined();
+    await threshold.setValue('12');
+    await wrapper.get('input[name="window_minutes"]').setValue('10');
+    await wrapper.get('input[name="cooldown_hours"]').setValue('72');
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateOverloadCooldownSettings).toHaveBeenCalledWith({
+      enabled: false, cooldown_minutes: 10,
+      openai_503: { enabled: true, window_minutes: 10, failure_threshold: 12, cooldown_hours: 72 },
+    });
+    wrapper.unmount();
   });
 
   it("renders panel rate limit card and saves settings", async () => {

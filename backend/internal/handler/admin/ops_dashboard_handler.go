@@ -220,6 +220,53 @@ func (h *OpsHandler) GetDashboardErrorDistribution(c *gin.Context) {
 	response.Success(c, data)
 }
 
+// GetAccountTraffic returns account totals, or per-model health for one selected account.
+func (h *OpsHandler) GetAccountTraffic(c *gin.Context) {
+	if h.opsService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
+		return
+	}
+	ctx := c.Request.Context()
+	if err := h.opsService.RequireMonitoringEnabled(ctx); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	start, end, err := parseOpsTimeRange(c, "1h")
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	filter := &service.OpsDashboardFilter{StartTime: start, EndTime: end, Platform: strings.TrimSpace(c.DefaultQuery("platform", service.PlatformOpenAI))}
+	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "Invalid group_id")
+			return
+		}
+		filter.GroupID = &id
+	}
+	if raw, ok := c.GetQuery("account_id"); ok {
+		id, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || id <= 0 {
+			response.BadRequest(c, "Invalid account_id")
+			return
+		}
+		data, err := h.opsService.GetAccountModelTraffic(ctx, filter, id)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, data)
+		return
+	}
+	data, err := h.opsService.GetAccountTraffic(ctx, filter)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, data)
+}
+
 // GetDashboardOpenAITokenStats returns token efficiency stats for all platforms, grouped by model.
 // The endpoint name is retained for compatibility; platform and group_id optionally narrow the scope.
 // GET /api/v1/admin/ops/dashboard/openai-token-stats

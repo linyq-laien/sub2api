@@ -371,6 +371,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
+	if c.GetBool(accountTestBackgroundKey) && openAI503Paused(account) {
+		return errOpenAI503ProbeSkipped
+	}
 	if err := ValidateMiMoAccount(account); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
@@ -3380,6 +3383,8 @@ func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) er
 	return fmt.Errorf("%s", errorMsg)
 }
 
+var errOpenAI503ProbeSkipped = errors.New("scheduled probe skipped during OpenAI 503 pause")
+
 // RunTestBackground executes an account test in-memory (no real HTTP client),
 // capturing SSE output via httptest.NewRecorder, then parses the result.
 func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID int64, modelID string) (*ScheduledTestResult, error) {
@@ -3391,6 +3396,9 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 	ginCtx.Set(accountTestBackgroundKey, true)
 
 	testErr := s.TestAccountConnection(ginCtx, accountID, modelID, "", AccountTestModeDefault)
+	if errors.Is(testErr, errOpenAI503ProbeSkipped) {
+		return nil, errOpenAI503ProbeSkipped
+	}
 
 	finishedAt := time.Now()
 	body := w.Body.String()

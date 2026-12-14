@@ -288,7 +288,7 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		return nil
 	}
 	config := ResolveOpenAIAutoResetCreditConfig(account)
-	if !config.Enabled || !account.IsActive() || !account.Schedulable {
+	if !config.Enabled || !account.IsActive() || !account.Schedulable || openAI503Paused(account) {
 		return nil
 	}
 
@@ -349,7 +349,7 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 	if err != nil || account == nil {
 		return err
 	}
-	if !isOpenAIAutoResetCreditAccount(account) {
+	if !isOpenAIAutoResetCreditAccount(account) || openAI503Paused(account) {
 		return nil
 	}
 	config = ResolveOpenAIAutoResetCreditConfig(account)
