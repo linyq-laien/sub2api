@@ -464,6 +464,10 @@ type ResponsesTool struct {
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 	Strict      *bool           `json:"strict,omitempty"`
+	Format      json.RawMessage `json:"format,omitempty"` // custom: compare grammars before lowering to Chat.
+	// Chat bridge provenance on effective declarations only: 0 = top-level,
+	// positive = 1-based additional_tools input position, -1 = discovery.
+	inputSource int
 	// type=tool_search: "client" means the caller executes the search.
 	Execution string `json:"execution,omitempty"`
 

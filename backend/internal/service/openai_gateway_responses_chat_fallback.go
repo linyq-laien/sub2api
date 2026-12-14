@@ -123,6 +123,10 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 
 	chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(&responsesReq, &apicompat.ResponsesToChatOptions{
 		ReasoningContentByID: s.reasoningContentByID,
+		ToolDecision: func(merged bool, details string) {
+			logger.L().Info("openai.responses.chat_tool_decision", zap.Int64("account_id", account.ID),
+				zap.Bool("merged", merged), zap.String("comparison", details))
+		},
 	})
 	if err != nil {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())

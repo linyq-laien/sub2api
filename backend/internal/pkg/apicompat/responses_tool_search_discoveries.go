@@ -184,12 +184,25 @@ func responsesDirectToolDiscovery(tool map[string]any, typ string) (map[string]a
 	copy := copyClientTool(tool)
 	copy["type"] = typ
 	copy["name"] = name
-	identityCopy := copy
+	// A discovery may repeat a static declaration with different help text.
+	// Normalize only the comparison key, never the tool sent to the model.
+	identityCopy := copyClientTool(copy)
+	delete(identityCopy, "description")
 	if typ == "custom" {
-		identityCopy = copyClientTool(copy)
-		identityCopy["type"] = "function"
-		identityCopy["parameters"] = json.RawMessage(customToolInputSchema)
-		delete(identityCopy, "format")
+		if identityCopy["strict"] == false || identityCopy["strict"] == nil {
+			delete(identityCopy, "strict")
+		}
+		format, _ := identityCopy["format"].(map[string]any)
+		if identityCopy["format"] == nil || (len(format) == 1 && format["type"] == "text") {
+			delete(identityCopy, "format")
+		}
+		// A previously lowered custom tool can carry the input wrapper.
+		if params, ok := identityCopy["parameters"]; ok {
+			raw, err := json.Marshal(params)
+			if err == nil && sameToolJSON(raw, json.RawMessage(customToolInputSchema)) {
+				delete(identityCopy, "parameters")
+			}
+		}
 	}
 	encoded, err := json.Marshal(identityCopy)
 	if err != nil {

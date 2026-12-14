@@ -658,6 +658,16 @@ func TestEffectiveResponsesTools_RejectsDiscoveredConflict(t *testing.T) {
 	require.ErrorContains(t, err, "conflicts")
 }
 
+func TestEffectiveResponsesTools_RejectsDiscoveredGrammarChange(t *testing.T) {
+	var req ResponsesRequest
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"tools":[{"type":"tool_search"},{"type":"custom","name":"exec","format":{"type":"grammar","definition":"A"}}],
+		"input":[{"type":"tool_search_output","tools":[{"type":"custom","name":"exec","format":{"type":"grammar","definition":"B"}}]}]
+	}`), &req))
+	_, err := EffectiveResponsesTools(&req)
+	require.ErrorContains(t, err, `discovered tool "exec" conflicts`)
+}
+
 func TestResponsesInputToChatMessages_NamespacedFunctionCallHistory(t *testing.T) {
 	input := json.RawMessage(`[
 		{"type":"function_call","call_id":"call_n","name":"send","namespace":"gmail","arguments":"{\"to\":\"a\"}"},
@@ -833,11 +843,29 @@ func TestResponsesToChatCompletionsRequest_RejectsToolSearchNameConflict(t *test
 	assert.Equal(t, "tool_search", out.Tools[0].Function.Name)
 }
 
+func TestResponsesToChatCompletionsRequest_DeduplicatesEquivalentDeclarations(t *testing.T) {
+	var req ResponsesRequest
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"input":"hi", "tools":[
+			"exec", {"type":"custom","name":"exec"},
+			{"type":"function","name":"wait","strict":true,"parameters":{"type":"object","properties":{}}},
+			{"type":"function","name":"wait","strict":true,"parameters":{ "properties":{}, "type":"object" }}
+		], "tool_choice":{"type":"custom","name":"exec"}
+	}`), &req))
+	out, err := ResponsesToChatCompletionsRequest(&req)
+	require.NoError(t, err)
+	require.Len(t, out.Tools, 2)
+	require.Equal(t, "exec", out.Tools[0].Function.Name)
+	require.JSONEq(t, customToolInputSchema, string(out.Tools[0].Function.Parameters))
+	require.Equal(t, "wait", out.Tools[1].Function.Name)
+	require.JSONEq(t, `{"type":"function","function":{"name":"exec"}}`, string(out.ToolChoice))
+}
+
 func TestResponsesToChatCompletionsRequest_RejectsDuplicateTopLevelExecutableNames(t *testing.T) {
 	for _, tools := range [][]ResponsesTool{
 		{{Type: "custom", Name: "exec"}, {Type: "function", Name: "exec"}},
-		{{Type: "function", Name: "exec"}, {Type: "function", Name: "exec"}},
-		{{Type: "custom", Name: "exec"}, {Type: "custom", Name: "exec"}},
+		{{Type: "function", Name: "exec", Parameters: json.RawMessage(`{"const":9007199254740992}`)}, {Type: "function", Name: "exec", Parameters: json.RawMessage(`{"const":9007199254740993}`)}},
+		{{Type: "custom", Name: "exec"}, {Type: "custom", Name: "exec", Execution: "server"}},
 	} {
 		_, err := ResponsesToChatCompletionsRequest(&ResponsesRequest{
 			Model: "glm-5.2",
@@ -847,6 +875,66 @@ func TestResponsesToChatCompletionsRequest_RejectsDuplicateTopLevelExecutableNam
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "exec")
 		assert.Contains(t, err.Error(), "cannot disambiguate")
+	}
+}
+
+func TestResponsesToChatCompletionsRequest_ReplayedToolMetadata(t *testing.T) {
+	var req ResponsesRequest
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"tools":[{"type":"function","name":"wait","description":"current"}],
+		"input":[
+			{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","children":["exec"]}]},
+			{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","tools":[
+				{"type":"custom","name":"exec","description":"private instructions","format":{"type":"text"},"strict":false}]}]},
+			{"type":"additional_tools","tools":[{"type":"function","name":"wait","description":"stale"}]},
+			{"role":"user","content":"test"}
+		]}`), &req))
+	var decisions []string
+	out, err := ResponsesToChatCompletionsRequestWithOptions(&req, &ResponsesToChatOptions{ToolDecision: func(merged bool, details string) {
+		require.True(t, merged)
+		decisions = append(decisions, details)
+	}})
+	require.NoError(t, err)
+	require.Len(t, out.Tools, 2)
+	require.Equal(t, "current", out.Tools[0].Function.Description)
+	require.Equal(t, "private instructions", out.Tools[1].Function.Description)
+	require.Equal(t, "exec", out.Tools[1].Function.Name)
+	require.Len(t, decisions, 1)
+	require.Contains(t, decisions[0], "input[0].additional_tools")
+	require.Contains(t, decisions[0], "input[1].additional_tools")
+	require.Contains(t, decisions[0], "fields=description,strict,format")
+	require.NotContains(t, decisions[0], "private")
+}
+
+func TestResponsesToChatCompletionsRequest_GrammarConflictAfterMerge(t *testing.T) {
+	var req ResponsesRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"input":"hi","tools":["exec",
+		{"type":"custom","name":"exec","description":"help"},
+		{"type":"custom","name":"exec","format":{"type":"grammar","definition":"private grammar"}}]}`), &req))
+	var rejected string
+	_, err := ResponsesToChatCompletionsRequestWithOptions(&req, &ResponsesToChatOptions{ToolDecision: func(merged bool, details string) {
+		if !merged {
+			rejected = details
+		}
+	}})
+	require.ErrorContains(t, err, "cannot disambiguate")
+	require.Contains(t, rejected, "fields=format")
+	require.NotContains(t, rejected, "private")
+}
+
+func TestResponsesToChatCompletionsRequest_RejectsAmbiguousRepeatedChildren(t *testing.T) {
+	for _, tools := range []string{
+		`[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec","format":{"type":"grammar","definition":"A"}},{"type":"custom","name":"exec","format":{"type":"grammar","definition":"B"}}]}]`,
+		`[{"type":"namespace","name":"a","tools":["exec"]},{"type":"namespace","name":"b","tools":["exec"]}]`,
+		`["exec",{"type":"custom","name":"exec","strict":true}]`,
+		`["exec",{"type":"custom","name":"exec","format":{"type":"text","extra":true}}]`,
+		`[{"type":"namespace","name":"files","children":[{"type":"function","name":"exec","strict":true},{"type":"function","name":"exec","strict":false}]}]`,
+		`[{"type":"namespace","name":"functions","children":["tool_search"]},{"type":"tool_search"}]`,
+	} {
+		var req ResponsesRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"input":"hi","tools":`+tools+`}`), &req))
+		_, err := ResponsesToChatCompletionsRequest(&req)
+		require.ErrorContains(t, err, "cannot disambiguate")
 	}
 }
 
@@ -1168,7 +1256,7 @@ func TestChatCompletionsChunkToResponsesEvents_FunctionToolStreamUnaffected(t *t
 }
 
 // codex code mode（Responses Lite）不声明顶层工具，exec 作为 custom 子工具挂在
-// additional_tools 的 functions 命名空间下。此前 namespaceChildrenToChatTools 只
+// additional_tools 的 functions 命名空间下。此前转换只
 // 保留 function 子工具，exec 被丢弃且未登记为 custom 工具：上游模型照常调用 exec
 // 并回传裸 JavaScript，桥按普通 function 校验 JSON 失败，整条流以 response.failed
 // 结束（MiMo 等 chat 上游必现）。
@@ -1178,6 +1266,8 @@ func TestResponsesChatBridge_NamespaceCustomChildExecRoundTrip(t *testing.T) {
 		Input: json.RawMessage(`[{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","tools":[
 			{"type":"custom","name":"exec","description":"Run JavaScript code"},
 			{"type":"function","name":"wait","parameters":{"type":"object"}}
+		]}]},{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","children":[
+			{"type":"custom","name":"exec","description":"Run JavaScript code in this turn","format":{"type":"text"}}
 		]}]},{"type":"message","role":"user","content":"list files"}]`),
 	}
 
@@ -1187,6 +1277,7 @@ func TestResponsesChatBridge_NamespaceCustomChildExecRoundTrip(t *testing.T) {
 
 	chatReq, err := ResponsesToChatCompletionsRequest(req)
 	require.NoError(t, err)
+	require.Len(t, chatReq.Tools, 2, "replayed additional_tools must not duplicate exec")
 	declared := map[string]string{}
 	for _, tool := range chatReq.Tools {
 		declared[tool.Function.Name] = string(tool.Function.Parameters)

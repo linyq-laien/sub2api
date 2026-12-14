@@ -48,6 +48,37 @@ func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	}
 }
 
+func TestForwardResponses_ChatFallbackDeduplicatesReplayedCustomTools(t *testing.T) {
+	body := []byte(`{"model":"longcat-2.5","tools":[{"type":"custom","name":"exec"},{"type":"tool_search"}],"input":[
+		{"type":"additional_tools","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec","description":"runtime"},{"type":"function","name":"wait"}]}]},
+		{"type":"message","role":"user","content":"run"},
+		{"type":"tool_search_call","call_id":"s","arguments":{"query":"exec"}},
+		{"type":"tool_search_output","call_id":"s","tools":[{"type":"custom","name":"exec","description":"discovered","format":{"type":"text"},"strict":false}]},
+		{"type":"custom_tool_call","call_id":"prev","name":"exec","input":"one"},
+		{"type":"custom_tool_call_output","call_id":"prev","output":"ok"}
+	]}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"id":"chatcmpl_test","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[
+			{"id":"next","type":"function","function":{"name":"exec","arguments":"{\"input\":\"two\"}"}}
+		]},"finish_reason":"tool_calls"}]}`)),
+	}}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, forceChatResponsesFallbackAccount(), body, time.Now())
+	require.NoError(t, err)
+	require.JSONEq(t, `["exec","tool_search","functions__wait"]`, gjson.GetBytes(upstream.lastBody, "tools.#.function.name").Raw)
+	require.Equal(t, "runtime", gjson.GetBytes(upstream.lastBody, "tools.0.function.description").String())
+	require.Equal(t, "exec", gjson.GetBytes(upstream.lastBody, `messages.#(tool_calls.0.id=="prev").tool_calls.0.function.name`).String())
+	call := gjson.Get(rec.Body.String(), `output.#(call_id=="next")`)
+	require.Equal(t, "custom_tool_call", call.Get("type").String())
+	require.Equal(t, "exec", call.Get("name").String())
+	require.Equal(t, "two", call.Get("input").String())
+}
+
 func TestForwardResponses_ForceChatCompletionsRoutesNonStreamingToChatCompletions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

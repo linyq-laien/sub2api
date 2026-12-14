@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -31,6 +32,9 @@ type ResponsesToChatOptions struct {
 	// longer provide. Return "" on a miss. A nil lookup keeps the original
 	// behavior.
 	ReasoningContentByID func(itemID string) string
+	// Called at most once for a compatible change and once for a conflict.
+	// Details contain only positions, field names and definition fingerprints.
+	ToolDecision func(merged bool, details string)
 }
 
 // ResponsesToChatCompletionsRequest converts a Responses API request into a
@@ -71,7 +75,7 @@ func ResponsesToChatCompletionsRequestWithOptions(req *ResponsesRequest, opts *R
 		return nil, err
 	}
 	if len(effectiveTools) > 0 {
-		tools, err := responsesToolsToChatTools(effectiveTools)
+		tools, err := responsesToolsToChatTools(effectiveTools, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +124,7 @@ func EffectiveResponsesTools(req *ResponsesRequest) ([]ResponsesTool, error) {
 	if err := json.Unmarshal(inputRaw, &items); err != nil {
 		return nil, fmt.Errorf("parse responses input for additional tools: %w", err)
 	}
-	for _, raw := range items {
+	for inputIndex, raw := range items {
 		raw = bytesTrimSpace(raw)
 		if len(raw) == 0 || raw[0] != '{' {
 			continue
@@ -140,7 +144,14 @@ func EffectiveResponsesTools(req *ResponsesRequest) ([]ResponsesTool, error) {
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, fmt.Errorf("parse responses additional tools item: %w", err)
 		}
+		for i := range item.Tools {
+			item.Tools[i].inputSource = inputIndex + 1
+		}
 		tools = append(tools, item.Tools...)
+	}
+
+	if !HasToolSearchTool(tools) {
+		return tools, nil
 	}
 
 	// A completed client tool search can introduce tools for the remainder of
@@ -151,10 +162,14 @@ func EffectiveResponsesTools(req *ResponsesRequest) ([]ResponsesTool, error) {
 		return nil, fmt.Errorf("encode responses tools for discovery promotion: %w", err)
 	}
 	var rawTools, rawInput []any
-	if err := json.Unmarshal(toolsRaw, &rawTools); err != nil {
+	toolDecoder := json.NewDecoder(bytes.NewReader(toolsRaw))
+	toolDecoder.UseNumber()
+	if err := toolDecoder.Decode(&rawTools); err != nil {
 		return nil, fmt.Errorf("decode responses tools for discovery promotion: %w", err)
 	}
-	if err := json.Unmarshal(inputRaw, &rawInput); err != nil {
+	inputDecoder := json.NewDecoder(bytes.NewReader(inputRaw))
+	inputDecoder.UseNumber()
+	if err := inputDecoder.Decode(&rawInput); err != nil {
 		return nil, fmt.Errorf("parse responses input for discovery promotion: %w", err)
 	}
 	promoted, err := promotedResponsesToolSearchDiscoveries(rawTools, rawInput)
@@ -170,6 +185,9 @@ func EffectiveResponsesTools(req *ResponsesRequest) ([]ResponsesTool, error) {
 		if err := json.Unmarshal(promotedRaw, &discovered); err != nil {
 			return nil, fmt.Errorf("decode promoted responses tools: %w", err)
 		}
+		for i := range discovered {
+			discovered[i].inputSource = -1
+		}
 		tools = append(tools, discovered...)
 	}
 	return tools, nil
@@ -178,7 +196,7 @@ func EffectiveResponsesTools(req *ResponsesRequest) ([]ResponsesTool, error) {
 // CustomToolNames 收集 Responses 请求中 custom/freeform 工具的名字。chat 桥回程时
 // 需要据此把模型对这些工具的调用还原为 custom_tool_call 项（codex 只按该类型路由）。
 // namespace 下的 custom 子工具（codex code mode 把 exec 放在 functions 命名空间里）
-// 同样计入，按裸名登记，见 namespaceCustomChildren。
+// 同样计入，按裸名登记。
 func CustomToolNames(tools []ResponsesTool) map[string]bool {
 	var out map[string]bool
 	add := func(name string) {
@@ -191,32 +209,23 @@ func CustomToolNames(tools []ResponsesTool) map[string]bool {
 		if tool.Type == "custom" && tool.Name != "" {
 			add(tool.Name)
 		}
-		for _, child := range namespaceCustomChildren(tool) {
-			add(child.Name)
+		for _, child := range tool.namespaceChildren() {
+			if child.Type == "custom" && child.Name != "" {
+				add(child.Name)
+			}
 		}
 	}
 	return out
 }
 
-// namespaceCustomChildren 返回 namespace 工具下的 custom/freeform 子工具。codex
-// code mode 以 namespace 形式声明工具时，exec 是 functions 命名空间下的 custom
-// 子工具，回程按无 namespace 的 custom_tool_call 路由。chat 上游没有 namespace
-// 概念，这类子工具按裸名降级为 function 工具声明（与顶层 custom 工具一致）。
-func namespaceCustomChildren(tool ResponsesTool) []ResponsesTool {
-	if tool.Type != "namespace" || tool.Name == "" {
+func (t *ResponsesTool) namespaceChildren() []ResponsesTool {
+	if t.Type != "namespace" || t.Name == "" {
 		return nil
 	}
-	children := tool.Tools
-	if len(children) == 0 {
-		children = tool.Children
+	if len(t.Tools) != 0 {
+		return t.Tools
 	}
-	var out []ResponsesTool
-	for _, child := range children {
-		if child.Type == "custom" && child.Name != "" {
-			out = append(out, child)
-		}
-	}
-	return out
+	return t.Children
 }
 
 // FunctionToolNames collects explicitly declared top-level function tools.
@@ -243,19 +252,12 @@ type NamespacedToolName struct {
 // 子工具名）映射。chat 桥回程时需据此把模型对摊平工具的调用还原为带 namespace 字段
 // 的 function_call 项：codex 按 namespace+name 路由，平铺名会被判为 unsupported
 // call；摊平名超长时带截断哈希（见 flattenNamespaceToolName），无法按字符串切分还原。
-// 摊平名撞名的请求已在转换阶段被显式拒绝（见 namespaceChildrenToChatTools），
+// 摊平名撞名的请求已在转换阶段被显式拒绝（见 responsesToolsToChatTools），
 // 此处映射不存在歧义。
 func NamespaceToolNames(tools []ResponsesTool) map[string]NamespacedToolName {
 	var out map[string]NamespacedToolName
 	for _, tool := range tools {
-		if tool.Type != "namespace" || tool.Name == "" {
-			continue
-		}
-		children := tool.Tools
-		if len(children) == 0 {
-			children = tool.Children
-		}
-		for _, child := range children {
+		for _, child := range tool.namespaceChildren() {
 			if child.Type != "function" || child.Name == "" {
 				continue
 			}
@@ -518,7 +520,7 @@ func buildChatMessagesFromItems(messages []ChatMessage, rawItems []json.RawMessa
 			}
 			name := rawString(item["name"])
 			// namespace 子工具的历史调用带 namespace 字段，需与请求方向的摊平
-			// 命名（namespaceChildrenToChatTools）保持一致。
+			// 命名（responsesToolsToChatTools）保持一致。
 			if ns := rawString(item["namespace"]); ns != "" {
 				name = flattenNamespaceToolName(ns, name)
 			}
@@ -762,7 +764,7 @@ func extractToolOutputMedia(outputRaw json.RawMessage) (string, []ChatContentPar
 			return toolOutputMediaMarker, []ChatContentPart{toolOutputImagePart(outputString)}, true
 		}
 
-		nested, ok := decodeToolOutputJSON([]byte(outputString))
+		nested, ok := decodeToolJSON([]byte(outputString))
 		if !ok {
 			return "", nil, false
 		}
@@ -777,7 +779,7 @@ func extractToolOutputMedia(outputRaw json.RawMessage) (string, []ChatContentPar
 		return string(encoded), media, true
 	}
 
-	value, ok := decodeToolOutputJSON(outputRaw)
+	value, ok := decodeToolJSON(outputRaw)
 	if !ok {
 		return "", nil, false
 	}
@@ -792,7 +794,7 @@ func extractToolOutputMedia(outputRaw json.RawMessage) (string, []ChatContentPar
 	return string(encoded), media, true
 }
 
-func decodeToolOutputJSON(raw []byte) (any, bool) {
+func decodeToolJSON(raw []byte) (any, bool) {
 	if !json.Valid(raw) {
 		return nil, false
 	}
@@ -1161,73 +1163,154 @@ func chatContentFromSingleResponsesPart(partType string, part map[string]json.Ra
 // extractCustomToolCallInput）。
 const customToolInputSchema = `{"type":"object","properties":{"input":{"type":"string","description":"The raw input for this tool, passed through verbatim."}},"required":["input"]}`
 
-func responsesToolsToChatTools(tools []ResponsesTool) ([]ChatTool, error) {
-	// 顶层 function/custom 工具名集合：namespace 子工具摊平后与其撞名时，chat
-	// 上游无法按 namespace 区分调用归属。这类请求在原生 Responses 上游是合法的
-	// （按 namespace+name 路由），歧义由摊平转换制造且无法消除，必须显式拒绝，
-	// 不能静默降级（重复声明发给上游、回程还原到错误工具）。
-	topLevel := make(map[string]bool)
-	for _, tool := range tools {
-		if (tool.Type == "function" || tool.Type == "custom") && tool.Name != "" {
-			if topLevel[tool.Name] {
-				return nil, fmt.Errorf("duplicate top-level executable tool name %q; this upstream cannot disambiguate duplicate names, rename one of the tools", tool.Name)
-			}
-			topLevel[tool.Name] = true
+// Compare declarations before lowering: every custom grammar becomes the same
+// Chat input schema. Object key order is irrelevant, but numeric precision isn't.
+func sameToolJSON(a, b json.RawMessage) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	left, ok := decodeToolJSON(a)
+	if !ok {
+		return false
+	}
+	right, ok := decodeToolJSON(b)
+	return ok && reflect.DeepEqual(left, right)
+}
+
+type chatToolDeclaration struct {
+	namespace string
+	tool      *ResponsesTool
+	index     int // position in the outgoing Chat tool list
+	source    int
+}
+
+func (d chatToolDeclaration) owner() string {
+	// Codex routes functions/exec as a bare custom_tool_call, just like a
+	// top-level custom declaration. Don't alias unrelated namespaces.
+	if d.tool.Type == "custom" && d.namespace == "functions" {
+		return ""
+	}
+	return d.namespace
+}
+
+// Omitted custom format means free text. Never discard an explicit grammar
+// or unknown fields, even though Chat represents all custom inputs as strings.
+func defaultCustomFormat(raw json.RawMessage) bool {
+	return len(raw) == 0 || bytes.Equal(bytesTrimSpace(raw), []byte("null")) || sameToolJSON(raw, json.RawMessage(`{"type":"text"}`))
+}
+
+// Compare the execution contract, not the per-turn help text. Keep strict
+// tri-state for functions: an omitted flag need not mean false there.
+func (d chatToolDeclaration) compare(other chatToolDeclaration) (bool, []string) {
+	a, b := d.tool, other.tool
+	if a.Type == "tool_search" && b.Type == "tool_search" {
+		return true, nil
+	}
+	if a.Type != b.Type || a.Name != b.Name || d.owner() != other.owner() {
+		return false, []string{"identity"}
+	}
+	var fields []string
+	compatible := true
+	if a.Description != b.Description {
+		fields = append(fields, "description")
+	}
+	if a.Execution != b.Execution {
+		fields = append(fields, "execution")
+		compatible = false
+	}
+	if !reflect.DeepEqual(a.Strict, b.Strict) {
+		fields = append(fields, "strict")
+		if a.Type != "custom" || (a.Strict != nil && *a.Strict) || (b.Strict != nil && *b.Strict) {
+			compatible = false
 		}
 	}
-	// namespace 下的 custom 子工具按裸名声明，与顶层工具共用同一名字空间。
-	for _, tool := range tools {
-		for _, child := range namespaceCustomChildren(tool) {
-			if topLevel[child.Name] {
-				return nil, fmt.Errorf("namespace custom tool %q/%q conflicts with another tool of the same name; this upstream cannot disambiguate them, rename one of the tools", tool.Name, child.Name)
-			}
-			topLevel[child.Name] = true
+	if !sameToolJSON(a.Parameters, b.Parameters) {
+		fields = append(fields, "parameters")
+		compatible = false
+	}
+	if !sameToolJSON(a.Format, b.Format) {
+		fields = append(fields, "format")
+		if a.Type != "custom" || !defaultCustomFormat(a.Format) || !defaultCustomFormat(b.Format) {
+			compatible = false
 		}
 	}
-	flatOwner := make(map[string]NamespacedToolName)
-	toolSearchDeclared := false
+	return compatible, fields
+}
+
+func (d chatToolDeclaration) diagnostic() string {
+	source := "tools"
+	if d.source > 0 {
+		source = fmt.Sprintf("input[%d].additional_tools", d.source-1)
+	} else if d.source < 0 {
+		source = "tool_search_output"
+	}
+	raw, _ := json.Marshal(d.tool)
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("%s:%x", source, sum[:8])
+}
+
+func responsesToolsToChatTools(tools []ResponsesTool, opts *ResponsesToChatOptions) ([]ChatTool, error) {
+	// All carriers (tools, additional_tools and discoveries) share one Chat
+	// name space. Preserve first declaration order and reject lossy collisions.
+	seen := make(map[string]chatToolDeclaration, len(tools))
 	out := make([]ChatTool, 0, len(tools))
-	for _, tool := range tools {
-		switch tool.Type {
-		case "function":
-			out = append(out, ChatTool{
-				Type: "function",
-				Function: &ChatFunction{
-					Name:        tool.Name,
-					Description: tool.Description,
-					Parameters:  tool.Parameters,
-					Strict:      tool.Strict,
-				},
-			})
-		case "custom":
-			// codex 0.14x 的核心执行工具 exec 即为 custom 类型；丢弃它会让模型
-			// 无法执行任何命令，必须降级为 function 工具透传。
-			out = append(out, ChatTool{
-				Type: "function",
-				Function: &ChatFunction{
-					Name:        tool.Name,
-					Description: tool.Description,
-					Parameters:  json.RawMessage(customToolInputSchema),
-				},
-			})
-		case "tool_search":
-			// 代理不能改名（codex 的模型侧按 tool_search 这个名字调用），与客户端
-			// 声明的同名工具无法区分——回程会把普通工具的调用劫持成 tool_search_call，
-			// 必须显式拒绝；重复声明 type=tool_search 去重即可。
-			if topLevel[toolSearchProxyName] {
-				return nil, fmt.Errorf("built-in tool_search conflicts with a declared tool named %q; this upstream cannot disambiguate them, rename the tool", toolSearchProxyName)
+	reportedMerge := false
+	add := func(namespace string, tool *ResponsesTool, source int) error {
+		name := tool.Name
+		if tool.Type == "function" && namespace != "" {
+			name = flattenNamespaceToolName(namespace, name)
+		} else if tool.Type == "tool_search" {
+			name = toolSearchProxyName
+		}
+		decl := chatToolDeclaration{namespace: namespace, tool: tool, index: len(out), source: source}
+		if prev, ok := seen[name]; ok {
+			compatible, fields := prev.compare(decl)
+			if len(fields) != 0 && opts != nil && opts.ToolDecision != nil && (!compatible || !reportedMerge) {
+				opts.ToolDecision(compatible, fmt.Sprintf("first=%s next=%s fields=%s", prev.diagnostic(), decl.diagnostic(), strings.Join(fields, ",")))
+				reportedMerge = compatible
 			}
-			if toolSearchDeclared {
-				continue
+			if compatible {
+				// Top-level tools precede historical additional_tools. Don't let
+				// replayed descriptions override a current explicit instruction.
+				if tool.Type != "tool_search" && strings.TrimSpace(out[prev.index].Function.Description) == "" {
+					out[prev.index].Function.Description = tool.Description
+				}
+				return nil
 			}
-			toolSearchDeclared = true
+			return fmt.Errorf("tool %q (%s %q/%q) conflicts with another declaration (%s %q/%q); this upstream cannot disambiguate them, rename one of the tools",
+				name, tool.Type, namespace, tool.Name, prev.tool.Type, prev.namespace, prev.tool.Name)
+		}
+		seen[name] = decl
+		if tool.Type == "tool_search" {
 			out = append(out, toolSearchProxyChatTool())
+			return nil
+		}
+		fn := &ChatFunction{Name: name, Description: tool.Description, Parameters: tool.Parameters, Strict: tool.Strict}
+		if tool.Type == "custom" {
+			fn.Parameters = json.RawMessage(customToolInputSchema)
+			fn.Strict = nil
+		}
+		out = append(out, ChatTool{Type: "function", Function: fn})
+		return nil
+	}
+	for i := range tools {
+		tool := &tools[i]
+		switch tool.Type {
 		case "namespace":
-			flattened, err := namespaceChildrenToChatTools(tool, topLevel, flatOwner)
-			if err != nil {
+			children := tool.namespaceChildren()
+			for j := range children {
+				child := &children[j]
+				if child.Name == "" || (child.Type != "custom" && child.Type != "function") {
+					continue
+				}
+				if err := add(tool.Name, child, tool.inputSource); err != nil {
+					return nil, err
+				}
+			}
+		case "function", "custom", "tool_search":
+			if err := add("", tool, tool.inputSource); err != nil {
 				return nil, err
 			}
-			out = append(out, flattened...)
 		case "x_search":
 			out = append(out, ChatTool{
 				Type:                     "x_search",
@@ -1260,61 +1343,6 @@ func toolSearchProxyChatTool() ChatTool {
 			Parameters:  json.RawMessage(toolSearchProxySchema),
 		},
 	}
-}
-
-// namespaceChildrenToChatTools 将 namespace 工具的子 function 工具摊平为顶层
-// function 工具，名字加 "<namespace>__" 前缀。摊平名与顶层工具或其他 namespace
-// 撞名时返回错误（歧义不可消除，显式拒绝）；同一 (namespace, 子工具) 的重复声明
-// 去重后不算冲突。
-func namespaceChildrenToChatTools(tool ResponsesTool, topLevel map[string]bool, flatOwner map[string]NamespacedToolName) ([]ChatTool, error) {
-	if tool.Name == "" {
-		return nil, nil
-	}
-	children := tool.Tools
-	if len(children) == 0 {
-		children = tool.Children
-	}
-	var out []ChatTool
-	for _, child := range children {
-		if child.Type == "custom" && child.Name != "" {
-			// custom 子工具按裸名降级为 function 工具（见 namespaceCustomChildren），
-			// 回程由 CustomToolNames 还原为 custom_tool_call。
-			out = append(out, ChatTool{
-				Type: "function",
-				Function: &ChatFunction{
-					Name:        child.Name,
-					Description: child.Description,
-					Parameters:  json.RawMessage(customToolInputSchema),
-				},
-			})
-			continue
-		}
-		if child.Type != "function" || child.Name == "" {
-			continue
-		}
-		flat := flattenNamespaceToolName(tool.Name, child.Name)
-		entry := NamespacedToolName{Namespace: tool.Name, Name: child.Name}
-		if topLevel[flat] {
-			return nil, fmt.Errorf("namespace tool %q/%q flattens to %q which conflicts with a top-level tool of the same name; this upstream cannot disambiguate them, rename one of the tools", tool.Name, child.Name, flat)
-		}
-		if prev, ok := flatOwner[flat]; ok {
-			if prev == entry {
-				continue
-			}
-			return nil, fmt.Errorf("namespace tools %q/%q and %q/%q both flatten to %q; this upstream cannot disambiguate them, rename one of the tools", prev.Namespace, prev.Name, tool.Name, child.Name, flat)
-		}
-		flatOwner[flat] = entry
-		out = append(out, ChatTool{
-			Type: "function",
-			Function: &ChatFunction{
-				Name:        flat,
-				Description: child.Description,
-				Parameters:  child.Parameters,
-				Strict:      child.Strict,
-			},
-		})
-	}
-	return out, nil
 }
 
 // chatToolNameMaxLen 是 Chat Completions function 工具名的通用长度上限。
