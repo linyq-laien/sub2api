@@ -21,8 +21,11 @@ const h2DialTimeout = 30 * time.Second
 // 内置 http2 处理器——模板 ALPN 含 h2 而走普通 http.Transport 时，连接
 // 协商出 h2 却被按 HTTP/1.1 写入，直接产生协议错乱。因此 ALPN 含 h2 的
 // 指纹模板必须由本 transport 自行管理 HTTP/2 连接池。
+//
+// http2.Transport 已被标记弃用（建议改用 http.Transport），但 http.Transport
+// 无法接管 utls 连接上的 h2（见上文），这里必须直接使用 x/net/http2。
 type H2Transport struct {
-	t2 http2.Transport
+	t2 http2.Transport //nolint:staticcheck // SA1019: utls 连接只能由 x/net/http2 驱动
 }
 
 // NewH2Transport 创建基于 utls 指纹的 HTTP/2 RoundTripper。
@@ -34,8 +37,8 @@ func NewH2Transport(
 	readIdleTimeout, pingTimeout time.Duration,
 ) *H2Transport {
 	t := &H2Transport{}
-	t.t2 = http2.Transport{
-		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+	t.t2 = http2.Transport{ //nolint:staticcheck // SA1019: 同 H2Transport
+		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) { //nolint:staticcheck // SA1019: 同 H2Transport
 			dialCtx, cancel := context.WithTimeout(ctx, h2DialTimeout)
 			defer cancel()
 			conn, err := dialTLSContext(dialCtx, network, addr)
@@ -53,16 +56,16 @@ func NewH2Transport(
 			}
 			return conn, nil
 		},
-		ReadIdleTimeout: readIdleTimeout,
-		PingTimeout:     pingTimeout,
+		ReadIdleTimeout: readIdleTimeout, //nolint:staticcheck // SA1019: 同 H2Transport
+		PingTimeout:     pingTimeout,     //nolint:staticcheck // SA1019: 同 H2Transport
 	}
 	return t
 }
 
 func (t *H2Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return t.t2.RoundTrip(req)
+	return t.t2.RoundTrip(req) //nolint:staticcheck // SA1019: 同 H2Transport
 }
 
 func (t *H2Transport) CloseIdleConnections() {
-	t.t2.CloseIdleConnections()
+	t.t2.CloseIdleConnections() //nolint:staticcheck // SA1019: 同 H2Transport
 }

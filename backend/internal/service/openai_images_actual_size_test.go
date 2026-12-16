@@ -167,13 +167,6 @@ func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool, requestSize st
 	return openAIOAuthImageActualSizeTestRun{result: result, recorder: rec, upstream: upstream, encoded: encoded}
 }
 
-func openAIImageTestDecodedSize(t *testing.T, encoded string) string {
-	t.Helper()
-	size := detectOpenAIImageResultSize(encoded)
-	require.NotEmpty(t, size)
-	return size
-}
-
 func encodeOpenAIImageTestPNG(t *testing.T, width, height int) string {
 	t.Helper()
 	img := image.NewNRGBA(image.Rect(0, 0, width, height))

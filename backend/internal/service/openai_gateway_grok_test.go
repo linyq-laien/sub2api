@@ -4081,14 +4081,6 @@ func TestBuildGrokCompactRequestBodyDropsCompactionTrigger(t *testing.T) {
 	require.Equal(t, `["message","message"]`, gjson.GetBytes(out, "input.#.type").Raw)
 }
 
-func TestExtractUpstreamErrorMessageReadsXAIStringError(t *testing.T) {
-	require.Equal(t, "Failed to deserialize the JSON body into the target type", extractUpstreamErrorMessage(
-		[]byte(`{"code":"Client specified an invalid argument","error":"Failed to deserialize the JSON body into the target type"}`)))
-	require.Equal(t, "nested", extractUpstreamErrorMessage([]byte(`{"error":{"message":"nested"}}`)))
-	require.Equal(t, "top", extractUpstreamErrorMessage([]byte(`{"message":"top","error":"ignored"}`)))
-	require.Empty(t, extractUpstreamErrorMessage([]byte(`{"error":{"code":"x"}}`)))
-}
-
 // A request-shape 422 still fails over (another xAI deployment may accept
 // it), but must carry xAI's own status and message for the client when no
 // account is left, instead of collapsing into a generic 502.

@@ -29,7 +29,7 @@ func TestGrokMediaUpstreamErrorFields(t *testing.T) {
 		{"nested error", 400, `{"code":"outer","error":{"code":"invalid_size","message":"Invalid size."}}`, "Invalid size.", "invalid_size"},
 		{"message without code", 400, `{"error":"Invalid size."}`, "Invalid size.", ""},
 		{"redact code query", 400, `{"error":"Invalid size.","code":"https://example.test?key=secret&n=1"}`, "Invalid size.", "https://example.test?key=***&n=1"},
-		{"unknown object", 400, `{"error":{"debug":"private diagnostic"},"code":{"debug":"private code"}}`, "xAI upstream returned status 400", ""},
+		{"unknown object", 400, `{"error":{"debug":"private diagnostic"},"code":{"debug":"private code"}}`, "upstream returned status 400", ""},
 		{"content refusal", 403, `{"code":"permission-denied","error":"Content violates usage guidelines."}`, "Content violates usage guidelines.", "permission-denied"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -86,7 +86,7 @@ func (r *opsRepository) GetAccountTraffic(ctx context.Context, filter *service.O
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make([]service.OpsTrafficBucket, 0, len(accountIDs))
 	for rows.Next() {
 		var row service.OpsTrafficBucket

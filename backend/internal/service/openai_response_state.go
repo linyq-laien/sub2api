@@ -208,7 +208,7 @@ func (s *OpenAIGatewayService) ExpandOpenAIResponseContinuation(
 		return body, false, nil
 	}
 	var input bytes.Buffer
-	input.WriteByte('[')
+	_ = input.WriteByte('[')
 	total := int64(len(current))
 	for _, record := range chain {
 		total += int64(len(record.InputItems)) + int64(len(record.OutputItems))
@@ -219,7 +219,7 @@ func (s *OpenAIGatewayService) ExpandOpenAIResponseContinuation(
 		appendOpenAIResponseItems(&input, record.OutputItems)
 	}
 	appendOpenAIResponseItems(&input, current)
-	input.WriteByte(']')
+	_ = input.WriteByte(']')
 
 	expanded, err = sjson.SetRawBytes(body, "input", input.Bytes())
 	if err != nil {
@@ -241,9 +241,9 @@ func openAIResponseStateOwnedBy(record OpenAIResponseStateRecord, userID, apiKey
 func appendOpenAIResponseItems(buf *bytes.Buffer, items json.RawMessage) {
 	gjson.ParseBytes(items).ForEach(func(_, item gjson.Result) bool {
 		if buf.Len() > 1 {
-			buf.WriteByte(',')
+			_ = buf.WriteByte(',')
 		}
-		buf.WriteString(item.Raw)
+		_, _ = buf.WriteString(item.Raw)
 		return true
 	})
 }
@@ -548,14 +548,14 @@ func (w *openAIResponseStateWriter) result() (id string, output, object json.Raw
 	}
 	sort.SliceStable(w.items, func(i, j int) bool { return w.items[i].index < w.items[j].index })
 	var out bytes.Buffer
-	out.WriteByte('[')
+	_ = out.WriteByte('[')
 	for i, item := range w.items {
 		if i > 0 {
-			out.WriteByte(',')
+			_ = out.WriteByte(',')
 		}
-		out.Write(item.raw)
+		_, _ = out.Write(item.raw)
 	}
-	out.WriteByte(']')
+	_ = out.WriteByte(']')
 	if filled, err := sjson.SetRawBytes(object, "output", out.Bytes()); err == nil {
 		object = filled
 	} else {

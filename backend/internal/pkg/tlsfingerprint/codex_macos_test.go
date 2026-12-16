@@ -3,8 +3,8 @@ package tlsfingerprint
 import (
 	"context"
 
-	utls "github.com/refraction-networking/utls"
 	"encoding/binary"
+	utls "github.com/refraction-networking/utls"
 	"io"
 	"net"
 	"testing"

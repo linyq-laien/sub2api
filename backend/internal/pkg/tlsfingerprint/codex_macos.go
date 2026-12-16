@@ -18,7 +18,7 @@ const CodexMacOSProfileName = "Built-in Codex CLI macOS (SecureTransport)"
 // macOS CLI 应使用本模板，而不是 rustls 模板。
 func CodexMacOSProfile() *Profile {
 	return &Profile{
-		Name:  CodexMacOSProfileName,
+		Name: CodexMacOSProfileName,
 		CipherSuites: []uint16{
 			0x00ff, // TLS_EMPTY_RENEGOTIATION_INFO_SCSV（SecureTransport 以套件位 signaling）
 			0xc02c, // ECDHE-ECDSA-AES256-GCM-SHA384

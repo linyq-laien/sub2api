@@ -17,7 +17,8 @@ func TestOpenAI503CounterDistinctRequestsAndRollingExpiry(t *testing.T) {
 	server.SetTime(now)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	store := NewTempUnschedCache(client).(*tempUnschedCache)
+	store, ok := NewTempUnschedCache(client).(*tempUnschedCache)
+	require.True(t, ok)
 	check := func(accountID int64, req string, offset int, want int64) {
 		t.Helper()
 		server.SetTime(now.Add(time.Duration(offset) * time.Second))

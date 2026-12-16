@@ -142,10 +142,10 @@ func openAIFileDataURL(file *OpenAIFile) string {
 	}
 	var sb strings.Builder
 	sb.Grow(len("data:;base64,") + len(mediaType) + base64.StdEncoding.EncodedLen(len(file.Data)))
-	sb.WriteString("data:")
-	sb.WriteString(mediaType)
-	sb.WriteString(";base64,")
-	sb.WriteString(base64.StdEncoding.EncodeToString(file.Data))
+	_, _ = sb.WriteString("data:")
+	_, _ = sb.WriteString(mediaType)
+	_, _ = sb.WriteString(";base64,")
+	_, _ = sb.WriteString(base64.StdEncoding.EncodeToString(file.Data))
 	return sb.String()
 }
 

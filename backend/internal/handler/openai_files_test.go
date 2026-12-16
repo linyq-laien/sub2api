@@ -171,7 +171,8 @@ func TestOpenAIFilesLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var created map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
-	id := created["id"].(string)
+	id, ok := created["id"].(string)
+	require.True(t, ok)
 	require.True(t, strings.HasPrefix(id, "file-"))
 	require.Equal(t, "file", created["object"])
 	require.EqualValues(t, len(payload), created["bytes"])
@@ -180,7 +181,9 @@ func TestOpenAIFilesLifecycle(t *testing.T) {
 	require.Equal(t, "processed", created["status"])
 	require.Contains(t, created, "status_details")
 	require.Nil(t, created["status_details"])
-	require.EqualValues(t, created["created_at"].(float64)+7200, created["expires_at"])
+	createdAt, ok := created["created_at"].(float64)
+	require.True(t, ok)
+	require.EqualValues(t, createdAt+7200, created["expires_at"])
 
 	// second file with another purpose, to exercise list filtering
 	rec = doRequest(router, uploadRequest(t, "1", []multipartField{{"purpose", "assistants"}}, "b.txt", "text/plain", []byte("b")))
@@ -249,7 +252,8 @@ func TestOpenAIFilesAreOwnedByUser(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	var created map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
-	id := created["id"].(string)
+	id, ok := created["id"].(string)
+	require.True(t, ok)
 
 	missing := doRequest(router, getRequest(http.MethodGet, "/v1/files/file-nope", "2"))
 	require.Equal(t, http.StatusNotFound, missing.Code)

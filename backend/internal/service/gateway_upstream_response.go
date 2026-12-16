@@ -310,15 +310,7 @@ func extractUpstreamErrorMessage(body []byte) string {
 	}
 
 	// 兜底：尝试顶层 message
-	if m := gjson.GetBytes(body, "message").String(); strings.TrimSpace(m) != "" {
-		return m
-	}
-
-	// xAI 风格：{"code":"...","error":"..."}，error 是字符串而非对象
-	if e := gjson.GetBytes(body, "error"); e.Type == gjson.String {
-		return e.String()
-	}
-	return ""
+	return gjson.GetBytes(body, "message").String()
 }
 
 func extractUpstreamErrorCode(body []byte) string {

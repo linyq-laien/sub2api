@@ -64,7 +64,7 @@ func (s *OpenAIGatewayService) forwardGrokAlphaSearch(ctx context.Context, c *gi
 
 	stateCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
 	if resp.StatusCode >= http.StatusBadRequest {
-		upstreamMsg := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody))
+		upstreamMsg := sanitizeUpstreamErrorMessage(grokUpstreamErrorMessage(respBody))
 		if upstreamMsg == "" {
 			upstreamMsg = fmt.Sprintf("upstream returned status %d", resp.StatusCode)
 		}
