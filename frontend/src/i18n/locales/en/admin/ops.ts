@@ -45,6 +45,8 @@ export default {
         live: 'Scheduling now',
         state: { enabled: 'Enabled', disabled: 'Unavailable', paused: 'Paused', paused_503: '503 pause', limited: 'Rate limited' },
         concurrency: 'In use',
+        sessions: 'Sessions',
+        inputTokens10m: '10-min input',
         until: 'Until',
         volume: 'Requests',
         success: 'Successful',

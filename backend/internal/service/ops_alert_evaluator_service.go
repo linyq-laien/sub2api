@@ -675,6 +675,52 @@ func buildOpsAlertDescription(rule *OpsAlertRule, value float64, windowMinutes i
 	)
 }
 
+const openAIOverloadNoticeTimeout = 15 * time.Second
+
+// NotifyOpenAIOverloadAtLimit raises an alert for an OpenAI OAuth account model
+// that overloaded again at the longest automatic cooldown. The event belongs
+// to no rule, so nothing resolves it: pausing the account for longer is the
+// administrator's decision, and it stays firing until someone handles it.
+// Email follows the ops alert notification settings.
+func (s *OpsAlertEvaluatorService) NotifyOpenAIOverloadAtLimit(ctx context.Context, notice OpenAIOverloadNotice) {
+	if s == nil || s.opsRepo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, openAIOverloadNoticeTimeout)
+	defer cancel()
+	if s.opsService != nil && s.opsService.RequireMonitoringEnabled(ctx) != nil {
+		return
+	}
+	rule := &OpsAlertRule{Name: "OpenAI overload cooldown at limit", Severity: "P1", NotifyEmail: true}
+	now := time.Now().UTC()
+	event, err := s.opsRepo.CreateAlertEvent(ctx, &OpsAlertEvent{
+		Severity: rule.Severity,
+		Status:   OpsAlertStatusFiring,
+		Title:    fmt.Sprintf("%s: %s", rule.Severity, rule.Name),
+		Description: fmt.Sprintf(
+			"OpenAI account %q (#%d) reported server_is_overloaded for %s again, %d cooldowns in a row. It cools for %d minutes, the configured limit, until %s. Pausing it longer needs a manual decision.",
+			notice.AccountName, notice.AccountID, notice.Model, notice.Streak, notice.CooldownMinutes, notice.Until.UTC().Format(time.RFC3339),
+		),
+		Dimensions: map[string]any{
+			"platform":   PlatformOpenAI,
+			"account_id": notice.AccountID,
+			"model":      notice.Model,
+			"streak":     notice.Streak,
+		},
+		FiredAt:   now,
+		CreatedAt: now,
+	})
+	if err != nil || event == nil {
+		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] openai overload notice failed: account=%d err=%v", notice.AccountID, err)
+		return
+	}
+	var runtimeCfg *OpsAlertRuntimeSettings
+	if s.opsService != nil {
+		runtimeCfg, _ = s.opsService.GetOpsAlertRuntimeSettings(ctx)
+	}
+	s.maybeSendAlertEmail(ctx, runtimeCfg, rule, event)
+}
+
 func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) bool {
 	if s == nil || s.emailService == nil || s.opsService == nil || event == nil || rule == nil {
 		return false

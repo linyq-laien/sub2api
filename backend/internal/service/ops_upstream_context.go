@@ -521,6 +521,11 @@ type OpsUpstreamErrorEvent struct {
 	Message string `json:"message,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 
+	// ServiceTier is the service_tier of the request body this attempt sent to
+	// an OpenAI account, or "none" when the body carried no tier. The field is
+	// absent on attempts that failed before the body was prepared.
+	ServiceTier string `json:"service_tier,omitempty"`
+
 	// ReportedHeaders are the request headers this attempt sent upstream that
 	// were produced by header-override variables ({{user_id}} etc.), keyed by
 	// lowercase header name. Only variable-driven headers are captured: static
@@ -542,12 +547,44 @@ const (
 	opsProxyNameUnnamed = "proxy"
 )
 
+const (
+	opsUpstreamServiceTierKey  = "ops_upstream_service_tier"
+	opsUpstreamServiceTierNone = "none"
+)
+
+type opsUpstreamServiceTier struct {
+	accountID int64
+	tier      string
+}
+
+// setOpsUpstreamServiceTier remembers the tier of the body just prepared for an
+// OpenAI account, so the upstream errors of that attempt can be compared by
+// tier. The record names its account: after a failover, events raised before
+// the next body is prepared must not inherit the previous account's tier.
+func setOpsUpstreamServiceTier(c *gin.Context, account *Account, tier *string) {
+	if c == nil || account == nil || account.Platform != PlatformOpenAI {
+		return
+	}
+	sent := opsUpstreamServiceTier{accountID: account.ID, tier: opsUpstreamServiceTierNone}
+	if tier != nil && *tier != "" {
+		sent.tier = *tier
+	}
+	c.Set(opsUpstreamServiceTierKey, sent)
+}
+
 func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	if c == nil {
 		return
 	}
 	if ev.AtUnixMs <= 0 {
 		ev.AtUnixMs = time.Now().UnixMilli()
+	}
+	if ev.ServiceTier == "" {
+		if v, ok := c.Get(opsUpstreamServiceTierKey); ok {
+			if sent, ok := v.(opsUpstreamServiceTier); ok && sent.accountID == ev.AccountID {
+				ev.ServiceTier = sent.tier
+			}
+		}
 	}
 	ev.Platform = strings.TrimSpace(ev.Platform)
 	normalizeOpsUpstreamProxyAttribution(&ev)

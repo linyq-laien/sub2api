@@ -1616,6 +1616,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			if len(failedAccountIDs) == 0 {
 				if err != nil {
 					cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
+					cls = classifySessionCapacityError(err, cls)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -2955,7 +2956,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 
 	// Slot acquired: no longer waiting in queue.
 	releaseWait()
-	if h.gatewayService.OpenAI503PauseActive(ctx, account) {
+	if h.gatewayService.OpenAIOverloadPauseActive(ctx, account, c.GetString(opsModelKey)) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
@@ -3446,6 +3447,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			)
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			} else if errors.Is(err, service.ErrAccountSessionCapacityFull) {
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "accounts at capacity")
 			} else {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 			}
@@ -3723,8 +3726,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
-				if turn > 1 && h.gatewayService.OpenAI503PauseActive(wsAttemptCtx, account) {
-					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account temporarily unavailable, please reconnect", nil)
+				if turn > 1 {
+					turnModel := reqModel
+					if latest := turnChannelMapping.Load(); latest != nil && strings.TrimSpace(latest.mapping.MappedModel) != "" {
+						turnModel = latest.mapping.MappedModel
+					}
+					if h.gatewayService.OpenAIOverloadPauseActive(wsAttemptCtx, account, turnModel) {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account temporarily unavailable, please reconnect", nil)
+					}
 				}
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
@@ -4308,6 +4317,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
 		}
+		h.applyOverloadCooldownRetryAfter(c)
 		h.handleStreamingAwareError(c, status, "server_error", failoverErr.ClientMessage, streamStarted)
 		return
 	}
@@ -4401,6 +4411,24 @@ func applyRateLimitRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailo
 		return
 	}
 	service.SetUpstreamRateLimitRetryAfter(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody, cfg)
+}
+
+// applyOverloadCooldownRetryAfter tells the client when to come back after
+// failover ended on an upstream overload. One account's wait is never
+// forwarded (see applyRateLimitRetryAfter); the hint is the pool's earliest
+// recovery and is sent only once every account able to serve the model is
+// cooling down. While one is still schedulable, an immediate retry can succeed.
+func (h *OpenAIGatewayHandler) applyOverloadCooldownRetryAfter(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil {
+		return
+	}
+	ctx := c.Request.Context()
+	model := c.GetString(opsModelKey)
+	classifyNoAccountError(ctx, h.gatewayService, apiKey, model, model, openAICompatibleRequestPlatform(ctx, apiKey)).applyRetryAfter(c)
 }
 
 // handleFailoverExhaustedSimple 简化版本，用于没有响应体的情况

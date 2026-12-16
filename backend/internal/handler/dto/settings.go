@@ -461,9 +461,10 @@ type LoginAgreementDocument struct {
 
 // OverloadCooldownSettings 过载冷却配置 DTO
 type OverloadCooldownSettings struct {
-	Enabled         bool                       `json:"enabled"`
-	CooldownMinutes int                        `json:"cooldown_minutes"`
-	OpenAI503       *service.OpenAI503Settings `json:"openai_503"`
+	Enabled         bool                                   `json:"enabled"`
+	CooldownMinutes int                                    `json:"cooldown_minutes"`
+	OpenAI503       *service.OpenAI503Settings             `json:"openai_503"`
+	OpenAIBackoff   *service.OpenAIOverloadBackoffSettings `json:"openai_backoff"`
 }
 
 // RateLimit429CooldownSettings 429默认回避配置 DTO

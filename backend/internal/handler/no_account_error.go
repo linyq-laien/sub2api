@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -63,6 +64,9 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 	if fallback.ModelNotFound {
 		return fallback
 	}
+	if errors.Is(err, service.ErrAccountSessionCapacityFull) {
+		return classifySessionCapacityError(err, fallback)
+	}
 	match := selectionModelRateLimitedPattern.FindStringSubmatch(strings.ToLower(err.Error()))
 	if len(match) != 2 {
 		return fallback
@@ -75,6 +79,23 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 		Status:            http.StatusTooManyRequests,
 		ErrType:           "rate_limit_error",
 		Message:           "All available accounts are currently rate-limited. Please retry later.",
+		RetryAfterSeconds: fallback.RetryAfterSeconds,
+	}
+}
+
+// classifySessionCapacityError reports a pool whose remaining accounts were
+// passed over at their session or input token limit as full, not unavailable.
+// Sessions end on their own, so the client gets a 429 it may retry. A 404
+// model_not_found fallback stays authoritative, as in
+// classifySelectionFailureError.
+func classifySessionCapacityError(err error, fallback noAccountErrorClassification) noAccountErrorClassification {
+	if fallback.ModelNotFound || !errors.Is(err, service.ErrAccountSessionCapacityFull) {
+		return fallback
+	}
+	return noAccountErrorClassification{
+		Status:            http.StatusTooManyRequests,
+		ErrType:           "rate_limit_error",
+		Message:           "All accounts for this model are at capacity. Please retry later.",
 		RetryAfterSeconds: fallback.RetryAfterSeconds,
 	}
 }

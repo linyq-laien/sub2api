@@ -676,25 +676,40 @@ func (s *SettingService) GetFallbackModel(ctx context.Context, platform string) 
 	return value
 }
 
-type cachedOpenAI503Settings struct {
-	policy    OpenAI503Settings
+type cachedOpenAIOverloadPolicies struct {
+	openAI503 OpenAI503Settings
+	backoff   OpenAIOverloadBackoffSettings
 	expiresAt time.Time
 }
 
 // Only read on explicit upstream overloads. A local admin update invalidates
 // immediately; other instances refresh within 30 seconds.
-func (s *SettingService) openAI503Policy(ctx context.Context) (OpenAI503Settings, error) {
+func (s *SettingService) openAIOverloadPolicies(ctx context.Context) (cachedOpenAIOverloadPolicies, error) {
 	s.overloadPolicyMu.Lock()
 	defer s.overloadPolicyMu.Unlock()
 	if time.Now().Before(s.overloadPolicy.expiresAt) {
-		return s.overloadPolicy.policy, nil
+		return s.overloadPolicy, nil
 	}
 	settings, err := s.GetOverloadCooldownSettings(ctx)
 	if err != nil {
-		return OpenAI503Settings{}, err
+		return cachedOpenAIOverloadPolicies{}, err
 	}
-	s.overloadPolicy = cachedOpenAI503Settings{policy: *settings.OpenAI503, expiresAt: time.Now().Add(30 * time.Second)}
-	return s.overloadPolicy.policy, nil
+	s.overloadPolicy = cachedOpenAIOverloadPolicies{
+		openAI503: *settings.OpenAI503,
+		backoff:   *settings.OpenAIBackoff,
+		expiresAt: time.Now().Add(30 * time.Second),
+	}
+	return s.overloadPolicy, nil
+}
+
+func (s *SettingService) openAI503Policy(ctx context.Context) (OpenAI503Settings, error) {
+	policies, err := s.openAIOverloadPolicies(ctx)
+	return policies.openAI503, err
+}
+
+func (s *SettingService) openAIOverloadBackoffPolicy(ctx context.Context) (OpenAIOverloadBackoffSettings, error) {
+	policies, err := s.openAIOverloadPolicies(ctx)
+	return policies.backoff, err
 }
 
 // GetOverloadCooldownSettings 获取过载冷却配置
@@ -716,6 +731,9 @@ func (s *SettingService) GetOverloadCooldownSettings(ctx context.Context) (*Over
 	}
 	if settings.OpenAI503 == nil || !settings.OpenAI503.valid() {
 		settings.OpenAI503 = DefaultOverloadCooldownSettings().OpenAI503
+	}
+	if settings.OpenAIBackoff == nil || !settings.OpenAIBackoff.valid() {
+		settings.OpenAIBackoff = DefaultOverloadCooldownSettings().OpenAIBackoff
 	}
 
 	// 修正配置值范围
@@ -744,15 +762,24 @@ func (s *SettingService) SetOverloadCooldownSettings(ctx context.Context, settin
 	}
 	s.overloadPolicyMu.Lock()
 	defer s.overloadPolicyMu.Unlock()
-	if settings.OpenAI503 == nil {
-		// Older clients only know about 529. Preserve the configured 503 rule.
+	if settings.OpenAI503 == nil || settings.OpenAIBackoff == nil {
+		// Older clients omit the rules they do not know. Preserve the stored ones.
 		current, err := s.GetOverloadCooldownSettings(ctx)
 		if err != nil {
 			return err
 		}
-		settings.OpenAI503 = current.OpenAI503
-	} else if !settings.OpenAI503.valid() {
+		if settings.OpenAI503 == nil {
+			settings.OpenAI503 = current.OpenAI503
+		}
+		if settings.OpenAIBackoff == nil {
+			settings.OpenAIBackoff = current.OpenAIBackoff
+		}
+	}
+	if !settings.OpenAI503.valid() {
 		return fmt.Errorf("openai_503 requires window_minutes 1-60, failure_threshold 2-10000 and cooldown_hours 1-168")
+	}
+	if !settings.OpenAIBackoff.valid() {
+		return fmt.Errorf("openai_backoff requires max_cooldown_minutes 5-180 and recovery_step_minutes 0-60")
 	}
 
 	data, err := json.Marshal(settings)
@@ -763,7 +790,7 @@ func (s *SettingService) SetOverloadCooldownSettings(ctx context.Context, settin
 	if err := s.settingRepo.Set(ctx, SettingKeyOverloadCooldownSettings, string(data)); err != nil {
 		return err
 	}
-	s.overloadPolicy = cachedOpenAI503Settings{}
+	s.overloadPolicy = cachedOpenAIOverloadPolicies{}
 	return nil
 }
 

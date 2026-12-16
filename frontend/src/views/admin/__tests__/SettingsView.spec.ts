@@ -788,7 +788,41 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateOverloadCooldownSettings).toHaveBeenCalledWith({
       enabled: false, cooldown_minutes: 10,
       openai_503: { enabled: true, window_minutes: 10, failure_threshold: 12, cooldown_hours: 72 },
+      openai_backoff: { enabled: true, max_cooldown_minutes: 60, recovery_step_minutes: 3 },
     });
+    wrapper.unmount();
+  });
+
+  it('blocks an out-of-range cooldown limit and keeps a switched-off Retry-After rule off', async () => {
+    getOverloadCooldownSettings.mockResolvedValueOnce({
+      enabled: false, cooldown_minutes: 10,
+      openai_backoff: { enabled: true, max_cooldown_minutes: 60, recovery_step_minutes: 3 },
+    });
+    updateOverloadCooldownSettings
+      .mockImplementationOnce(async (payload) => payload)
+      .mockImplementationOnce(async (payload) => payload);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const save = wrapper.get('[data-testid="overload-cooldown-save"]');
+    const limit = wrapper.get('input[name="max_cooldown_minutes"]');
+    await limit.setValue('181');
+    expect(save.attributes('disabled')).toBeDefined();
+    await limit.setValue('30');
+    await wrapper.get('input[name="recovery_step_minutes"]').setValue('0');
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateOverloadCooldownSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      openai_backoff: { enabled: true, max_cooldown_minutes: 30, recovery_step_minutes: 0 },
+    }));
+
+    await limit.setValue('1');
+    await wrapper.get('#openai-backoff-enabled').setValue(false);
+    await save.trigger('click');
+    await flushPromises();
+    expect(updateOverloadCooldownSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      openai_backoff: expect.objectContaining({ enabled: false }),
+    }));
     wrapper.unmount();
   });
 

@@ -99,19 +99,21 @@ func (s *RateLimitService) observeOpenAI503(ctx context.Context, a *Account, sta
 	return true
 }
 
-// OpenAI503PauseActive rechecks stale selections after waiting for a slot or
-// starting a new turn on a connection pinned before the pause.
-func (s *OpenAIGatewayService) OpenAI503PauseActive(ctx context.Context, account *Account) bool {
+// OpenAIOverloadPauseActive rechecks stale selections after waiting for a slot
+// or starting a new turn on a connection pinned before the pause: the account
+// may have been paused for repeated 503s, or the requested model cooled on the
+// upstream's Retry-After, since it was selected.
+func (s *OpenAIGatewayService) OpenAIOverloadPauseActive(ctx context.Context, account *Account, requestedModel string) bool {
 	if s == nil || account == nil || !account.IsOpenAIOAuth() {
 		return false
 	}
-	if openAI503Paused(account) {
+	if openAI503Paused(account) || openAIOverloadModelCooling(ctx, account, requestedModel) {
 		return true
 	}
 	if s.schedulerSnapshot != nil {
 		fresh, err := s.schedulerSnapshot.GetAccount(ctx, account.ID)
 		if err == nil && fresh != nil {
-			return openAI503Paused(fresh)
+			return openAI503Paused(fresh) || openAIOverloadModelCooling(ctx, fresh, requestedModel)
 		}
 	}
 	if s.rateLimitService != nil && s.rateLimitService.tempUnschedCache != nil {

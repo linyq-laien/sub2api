@@ -596,6 +596,9 @@ func NewOpenAIGatewayService(
 	}
 	if rateLimitService != nil {
 		rateLimitService.SetAccountRuntimeBlocker(svc)
+		if concurrencyService != nil {
+			concurrencyService.SetAccountSlotLimiter(rateLimitService.openAIOverloadSlotLimit)
+		}
 	}
 	if openAITokenProvider != nil {
 		openAITokenProvider.SetAccountRuntimeBlocker(svc)

@@ -805,6 +805,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			requestView = newOpenAIRequestView(body)
 		}
 	}
+	// The fast policy is settled and the view was rebuilt from the patched body.
+	setOpsUpstreamServiceTier(c, account, normalizeOpenAIServiceTier(requestView.ServiceTier))
 	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, body); policyErr != nil {
 		if IsReasoningEffortPolicyDenied(policyErr) {
 			writeOpenAIReasoningEffortPolicyDeniedResponse(c, policyErr)

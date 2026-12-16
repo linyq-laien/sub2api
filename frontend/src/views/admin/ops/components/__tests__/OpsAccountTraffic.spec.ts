@@ -15,7 +15,7 @@ vi.mock('vue-i18n', async () => ({
 }))
 
 const idle: OpsAccountTraffic = {
-  account_id: 1, account_name: 'idle', concurrency: 4, in_use: null, state: 'paused_503',
+  account_id: 1, account_name: 'idle', concurrency: 4, in_use: null, active_sessions: null, max_sessions: 0, input_tokens_10m: null, input_token_limit: 0, state: 'paused_503',
   success: 0, failed: 0, final_502: 0, final_503: 0,
   sla_failed: 0, avg_duration_ms: null, avg_ttft_ms: null, last_success_at: null, last_failure_at: null, last_failure_id: null,
   upstream_502: 0, upstream_503: 0, affected_502: 0, affected_503: 0

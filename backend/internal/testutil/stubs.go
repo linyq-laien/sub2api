@@ -160,3 +160,9 @@ func (c StubSessionLimitCache) SetWindowCost(_ context.Context, _ int64, _ float
 func (c StubSessionLimitCache) GetWindowCostBatch(_ context.Context, _ []int64) (map[int64]float64, error) {
 	return nil, nil
 }
+func (c StubSessionLimitCache) AddInputTokens(_ context.Context, _ int64, _ int64) error {
+	return nil
+}
+func (c StubSessionLimitCache) GetInputTokensBatch(_ context.Context, _ []int64) (map[int64]int64, error) {
+	return nil, nil
+}

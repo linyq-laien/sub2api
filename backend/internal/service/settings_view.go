@@ -581,13 +581,30 @@ func (p OpenAI503Settings) valid() bool {
 		p.CooldownHours >= 1 && p.CooldownHours <= 168
 }
 
-// OverloadCooldownSettings keeps the 529 policy independent of the opt-in OAuth breaker.
+// OpenAIOverloadBackoffSettings honors the wait an OpenAI OAuth upstream sends
+// with server_is_overloaded. The account's model cools for that time, a repeat
+// within MaxCooldownMinutes of the previous end doubles it up to that limit,
+// and afterwards the account regains one concurrency slot per
+// RecoveryStepMinutes (0 restores the full concurrency at once).
+type OpenAIOverloadBackoffSettings struct {
+	Enabled             bool `json:"enabled"`
+	MaxCooldownMinutes  int  `json:"max_cooldown_minutes"`
+	RecoveryStepMinutes int  `json:"recovery_step_minutes"`
+}
+
+func (p OpenAIOverloadBackoffSettings) valid() bool {
+	return p.MaxCooldownMinutes >= 5 && p.MaxCooldownMinutes <= 180 &&
+		p.RecoveryStepMinutes >= 0 && p.RecoveryStepMinutes <= 60
+}
+
+// OverloadCooldownSettings keeps the 529 policy independent of the OpenAI OAuth rules.
 type OverloadCooldownSettings struct {
 	// Enabled 是否在收到529时暂停账号调度
 	Enabled bool `json:"enabled"`
 	// CooldownMinutes 冷却时长（分钟）
-	CooldownMinutes int                `json:"cooldown_minutes"`
-	OpenAI503       *OpenAI503Settings `json:"openai_503,omitempty"`
+	CooldownMinutes int                            `json:"cooldown_minutes"`
+	OpenAI503       *OpenAI503Settings             `json:"openai_503,omitempty"`
+	OpenAIBackoff   *OpenAIOverloadBackoffSettings `json:"openai_backoff,omitempty"`
 }
 
 // RateLimit429CooldownSettings 429默认回避配置
@@ -631,6 +648,7 @@ func DefaultOverloadCooldownSettings() *OverloadCooldownSettings {
 		Enabled:         true,
 		CooldownMinutes: 10,
 		OpenAI503:       &OpenAI503Settings{WindowMinutes: 15, FailureThreshold: 20, CooldownHours: 48},
+		OpenAIBackoff:   &OpenAIOverloadBackoffSettings{Enabled: true, MaxCooldownMinutes: 60, RecoveryStepMinutes: 3},
 	}
 }
 

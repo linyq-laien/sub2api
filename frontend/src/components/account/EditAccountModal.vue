@@ -3393,6 +3393,115 @@
         </div>
       </div>
 
+      <!-- 容量保护 (OpenAI OAuth: 活跃会话数 + 10 分钟新增输入 Token) -->
+      <div
+        v-if="account?.platform === 'openai' && account?.type === 'oauth'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4"
+      >
+        <div class="mb-3">
+          <h3 class="input-label mb-0 text-base font-semibold">{{ t('admin.accounts.capacityLimits.title') }}</h3>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.capacityLimits.hint') }}
+          </p>
+        </div>
+
+        <!-- Active Session Limit -->
+        <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+          <div class="mb-3 flex items-center justify-between">
+            <div>
+              <label class="input-label mb-0">{{ t('admin.accounts.capacityLimits.sessions.label') }}</label>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.capacityLimits.sessions.hint') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              @click="sessionLimitEnabled = !sessionLimitEnabled"
+              :class="[
+                'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+                sessionLimitEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                  sessionLimitEnabled ? 'translate-x-5' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <div v-if="sessionLimitEnabled" class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="input-label">{{ t('admin.accounts.quotaControl.sessionLimit.maxSessions') }}</label>
+              <input
+                v-model.number="maxSessions"
+                type="number"
+                min="1"
+                step="1"
+                class="input"
+                :placeholder="t('admin.accounts.quotaControl.sessionLimit.maxSessionsPlaceholder')"
+              />
+              <p class="input-hint">{{ t('admin.accounts.quotaControl.sessionLimit.maxSessionsHint') }}</p>
+            </div>
+            <div>
+              <label class="input-label">{{ t('admin.accounts.quotaControl.sessionLimit.idleTimeout') }}</label>
+              <div class="relative">
+                <input
+                  v-model.number="sessionIdleTimeout"
+                  type="number"
+                  min="1"
+                  step="1"
+                  class="input pr-12"
+                  :placeholder="t('admin.accounts.quotaControl.sessionLimit.idleTimeoutPlaceholder')"
+                />
+                <span class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400">{{ t('common.minutes') }}</span>
+              </div>
+              <p class="input-hint">{{ t('admin.accounts.quotaControl.sessionLimit.idleTimeoutHint') }}</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 10-minute Input Token Limit -->
+        <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+          <div class="mb-3 flex items-center justify-between">
+            <div>
+              <label class="input-label mb-0">{{ t('admin.accounts.capacityLimits.inputTokens.label') }}</label>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.capacityLimits.inputTokens.hint') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              @click="inputTokenWindowEnabled = !inputTokenWindowEnabled"
+              :class="[
+                'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+                inputTokenWindowEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                  inputTokenWindowEnabled ? 'translate-x-5' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <div v-if="inputTokenWindowEnabled">
+            <label class="input-label">{{ t('admin.accounts.capacityLimits.inputTokens.limit') }}</label>
+            <input
+              v-model.number="inputTokenWindowLimit"
+              type="number"
+              min="1"
+              step="1"
+              class="input"
+              :placeholder="t('admin.accounts.capacityLimits.inputTokens.limitPlaceholder')"
+            />
+          </div>
+        </div>
+      </div>
+
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div>
           <label class="input-label">{{ t('common.status') }}</label>
@@ -4304,6 +4413,9 @@ const windowCostStickyReserve = ref<number | null>(null)
 const sessionLimitEnabled = ref(false)
 const maxSessions = ref<number | null>(null)
 const sessionIdleTimeout = ref<number | null>(null)
+// Capacity limits state (OpenAI OAuth only; session cap reuses sessionLimitEnabled/maxSessions/sessionIdleTimeout)
+const inputTokenWindowEnabled = ref(false)
+const inputTokenWindowLimit = ref<number | null>(null)
 const rpmLimitEnabled = ref(false)
 const baseRpm = ref<number | null>(null)
 const rpmStrategy = ref<'tiered' | 'sticky_exempt'>('tiered')
@@ -5618,6 +5730,8 @@ function loadQuotaControlSettings(account: Account) {
   sessionLimitEnabled.value = false
   maxSessions.value = null
   sessionIdleTimeout.value = null
+  inputTokenWindowEnabled.value = false
+  inputTokenWindowLimit.value = null
   rpmLimitEnabled.value = false
   baseRpm.value = null
   rpmStrategy.value = 'tiered'
@@ -5638,6 +5752,19 @@ function loadQuotaControlSettings(account: Account) {
   if (tlsCapable) {
     tlsFingerprintEnabled.value = account.enable_tls_fingerprint === true
     tlsFingerprintProfileId.value = account.tls_fingerprint_profile_id ?? null
+  }
+
+  // Capacity limits: OpenAI OAuth only
+  if (account.platform === 'openai' && account.type === 'oauth') {
+    if (account.max_sessions != null && account.max_sessions > 0) {
+      sessionLimitEnabled.value = true
+      maxSessions.value = account.max_sessions
+      sessionIdleTimeout.value = account.session_idle_timeout_minutes ?? 5
+    }
+    if (account.input_token_window_limit != null && account.input_token_window_limit > 0) {
+      inputTokenWindowEnabled.value = true
+      inputTokenWindowLimit.value = account.input_token_window_limit
+    }
   }
 
   // Remaining quota control settings only apply to Anthropic accounts
@@ -6652,6 +6779,29 @@ const handleSubmit = async () => {
           delete newExtra.enable_tls_fingerprint
           delete newExtra.tls_fingerprint_profile_id
         }
+      }
+
+      updatePayload.extra = newExtra
+    }
+
+    // For OpenAI OAuth accounts, handle capacity limits in extra (merged into the extra built above)
+    if (props.account.platform === 'openai' && props.account.type === 'oauth') {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+
+      if (sessionLimitEnabled.value && Number.isInteger(maxSessions.value) && maxSessions.value! > 0) {
+        newExtra.max_sessions = maxSessions.value
+        newExtra.session_idle_timeout_minutes =
+          Number.isInteger(sessionIdleTimeout.value) && sessionIdleTimeout.value! > 0 ? sessionIdleTimeout.value : 5
+      } else {
+        delete newExtra.max_sessions
+        delete newExtra.session_idle_timeout_minutes
+      }
+
+      if (inputTokenWindowEnabled.value && Number.isInteger(inputTokenWindowLimit.value) && inputTokenWindowLimit.value! > 0) {
+        newExtra.input_token_window_limit = inputTokenWindowLimit.value
+      } else {
+        delete newExtra.input_token_window_limit
       }
 
       updatePayload.extra = newExtra

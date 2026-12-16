@@ -230,6 +230,39 @@
                 <div class="space-y-4 border-t border-gray-100 pt-4 dark:border-dark-700">
                   <div class="flex items-center justify-between gap-4">
                     <div>
+                      <label for="openai-backoff-enabled" class="font-medium text-gray-900 dark:text-white">
+                        {{ t('admin.settings.overloadCooldown.openAIBackoff') }}
+                      </label>
+                      <p class="text-sm text-gray-500 dark:text-gray-400">
+                        {{ t('admin.settings.overloadCooldown.openAIBackoffHint') }}
+                      </p>
+                    </div>
+                    <Toggle id="openai-backoff-enabled" v-model="overloadCooldownForm.openai_backoff.enabled" />
+                  </div>
+                  <template v-if="overloadCooldownForm.openai_backoff.enabled">
+                    <div class="grid gap-4 sm:grid-cols-3">
+                      <label v-for="field in overloadBackoffFields" :key="field.key" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        {{ t(field.label) }}
+                        <input
+                          v-model.number="overloadCooldownForm.openai_backoff[field.key]"
+                          type="number" required :min="field.min" :max="field.max" step="1"
+                          :name="field.key" class="input mt-2 w-full"
+                        />
+                        <span class="mt-1 block text-xs font-normal text-gray-500 dark:text-gray-400">{{ field.min }}–{{ field.max }}</span>
+                      </label>
+                    </div>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">
+                      {{ t('admin.settings.overloadCooldown.openAIBackoffRecoveryHint') }}
+                    </p>
+                    <p class="text-sm text-amber-700 dark:text-amber-400">
+                      {{ t('admin.settings.overloadCooldown.openAIBackoffWarning') }}
+                    </p>
+                  </template>
+                </div>
+
+                <div class="space-y-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+                  <div class="flex items-center justify-between gap-4">
+                    <div>
                       <label for="openai-503-enabled" class="font-medium text-gray-900 dark:text-white">
                         {{ t('admin.settings.overloadCooldown.openAI503') }}
                       </label>
@@ -263,7 +296,7 @@
                     type="button"
                     data-testid="overload-cooldown-save"
                     @click="saveOverloadCooldownSettings"
-                    :disabled="overloadCooldownSaving || (overloadCooldownForm.openai_503.enabled && !overload503Valid)"
+                    :disabled="overloadCooldownSaving || (overloadCooldownForm.openai_503.enabled && !overload503Valid) || (overloadCooldownForm.openai_backoff.enabled && !overloadBackoffValid)"
                     class="btn btn-primary btn-sm"
                   >
                     <svg
@@ -9214,10 +9247,12 @@ const overloadCooldownLoading = ref(true);
 const overloadCooldownLoadFailed = ref(false);
 const overloadCooldownSaving = ref(false);
 const overload503Defaults = { enabled: false, window_minutes: 15, failure_threshold: 20, cooldown_hours: 48 };
+const overloadBackoffDefaults = { enabled: true, max_cooldown_minutes: 60, recovery_step_minutes: 3 };
 const overloadCooldownForm = reactive({
   enabled: true,
   cooldown_minutes: 10,
   openai_503: { ...overload503Defaults },
+  openai_backoff: { ...overloadBackoffDefaults },
 });
 const overload503Fields = [
   { key: 'window_minutes', label: 'admin.settings.overloadCooldown.windowMinutes', min: 1, max: 60 },
@@ -9226,6 +9261,14 @@ const overload503Fields = [
 ] as const;
 const overload503Valid = computed(() => overload503Fields.every(({ key, min, max }) => {
   const value = overloadCooldownForm.openai_503[key];
+  return Number.isInteger(value) && value >= min && value <= max;
+}));
+const overloadBackoffFields = [
+  { key: 'max_cooldown_minutes', label: 'admin.settings.overloadCooldown.maxCooldownMinutes', min: 5, max: 180 },
+  { key: 'recovery_step_minutes', label: 'admin.settings.overloadCooldown.recoveryStepMinutes', min: 0, max: 60 },
+] as const;
+const overloadBackoffValid = computed(() => overloadBackoffFields.every(({ key, min, max }) => {
+  const value = overloadCooldownForm.openai_backoff[key];
   return Number.isInteger(value) && value >= min && value <= max;
 }));
 
@@ -12208,6 +12251,10 @@ async function saveOverloadCooldownSettings() {
       enabled: overloadCooldownForm.enabled,
       cooldown_minutes: overloadCooldownForm.cooldown_minutes,
       openai_503: overload503Valid.value ? { ...overloadCooldownForm.openai_503 } : { ...overload503Defaults },
+      // Invalid numbers can only be saved while the rule is off; keep it off.
+      openai_backoff: overloadBackoffValid.value
+        ? { ...overloadCooldownForm.openai_backoff }
+        : { ...overloadBackoffDefaults, enabled: false },
     });
     Object.assign(overloadCooldownForm, updated);
     appStore.showSuccess(t("admin.settings.overloadCooldown.saved"));

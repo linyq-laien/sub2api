@@ -292,6 +292,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// 将三类 token 拆成互斥桶，避免缓存写入同时按普通输入和 cache_write 重复计费。
 	tokens := result.Usage.billingUsageTokens()
 	actualInputTokens := tokens.InputTokens
+	s.concurrencyService.RecordAccountInputTokens(ctx, account, actualInputTokens)
 
 	// Get rate multiplier
 	multiplier := 1.0

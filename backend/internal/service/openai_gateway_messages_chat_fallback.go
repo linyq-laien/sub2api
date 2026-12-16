@@ -84,6 +84,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	}
 
 	serviceTier := extractOpenAIServiceTierFromBody(body)
+	setOpsUpstreamServiceTier(c, account, serviceTier)
 
 	chatBody, err := json.Marshal(chatReq)
 	if err != nil {

@@ -6,7 +6,7 @@ import (
 )
 
 // SessionLimitCache 管理账号级别的活跃会话跟踪
-// 用于 Anthropic OAuth/SetupToken 账号的会话数量限制
+// 用于 Anthropic OAuth/SetupToken 与 OpenAI OAuth 账号的会话数量限制
 //
 // Key 格式: session_limit:account:{accountID}
 // 数据结构: Sorted Set (member=sessionUUID, score=timestamp)
@@ -67,4 +67,15 @@ type SessionLimitCache interface {
 	// GetWindowCostBatch 批量获取窗口费用缓存
 	// 返回 map[accountID]cost，缓存未命中的账号不在 map 中
 	GetWindowCostBatch(ctx context.Context, accountIDs []int64) (map[int64]float64, error)
+
+	// ========== 新增输入 Token 窗口 ==========
+	// Key 格式: input_tokens:account:{accountID}:{unixMinute}
+	// 按分钟分桶累计账号新增输入 Token，窗口长度为 AccountInputTokenWindow
+
+	// AddInputTokens 累加账号刚完成请求的新增输入 Token
+	AddInputTokens(ctx context.Context, accountID int64, tokens int64) error
+
+	// GetInputTokensBatch 批量获取账号在 AccountInputTokenWindow 内的新增输入 Token
+	// 返回 map[accountID]tokens，窗口内没有用量的账号为 0
+	GetInputTokensBatch(ctx context.Context, accountIDs []int64) (map[int64]int64, error)
 }

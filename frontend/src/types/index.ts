@@ -1365,9 +1365,12 @@ export interface Account {
   window_cost_limit?: number | null
   window_cost_sticky_reserve?: number | null
 
-  // 会话数量控制（仅 Anthropic OAuth/SetupToken 账号有效）
+  // 会话数量控制（Anthropic OAuth/SetupToken 与 OpenAI OAuth 账号有效）
   max_sessions?: number | null
   session_idle_timeout_minutes?: number | null
+
+  // 10 分钟新增输入 Token 上限（仅 OpenAI OAuth 账号有效）
+  input_token_window_limit?: number | null
 
   // RPM 限制（仅 Anthropic OAuth/SetupToken 账号有效）
   base_rpm?: number | null
@@ -1411,7 +1414,8 @@ export interface Account {
 
   // 运行时状态（仅当启用对应限制时返回）
   current_window_cost?: number | null // 当前窗口费用
-  active_sessions?: number | null // 当前活跃会话数
+  active_sessions?: number | null // 当前活跃会话数（Anthropic OAuth/SetupToken 与 OpenAI OAuth）
+  input_tokens_10m?: number | null // 最近 10 分钟新增输入 Token（OpenAI OAuth）
   current_rpm?: number | null // 当前分钟 RPM 计数
 
   // 影子账号关系（spark 维度影子）

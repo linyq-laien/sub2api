@@ -2196,14 +2196,78 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 	return selection, decision, err
 }
 
-// selectAccountWithScheduler wraps selectAccountWithSchedulerBySize with a
+// selectAccountWithScheduler picks an account and counts the request's session
+// on it. An account at its session or input token limit takes no new session
+// (see ConcurrencyService.AdmitAccountSession): it is passed over and selection
+// runs again without it. When that leaves no account, the error joins
+// ErrAccountSessionCapacityFull so the client learns the pool is full, not
+// unavailable.
+func (s *OpenAIGatewayService) selectAccountWithScheduler(
+	ctx context.Context,
+	groupID *int64,
+	previousResponseID string,
+	sessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	requiredTransport OpenAIUpstreamTransport,
+	requiredCapability OpenAIEndpointCapability,
+	requiredImageCapability OpenAIImagesCapability,
+	requireCompact bool,
+	platform string,
+	previousResponseCanMove bool,
+	useUpstreamTokenCost bool,
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	skipped := excludedIDs
+	full := 0
+	for {
+		selection, decision, err := s.selectAccountAcrossProxyQuarantine(ctx, groupID, previousResponseID, sessionHash, requestedModel, skipped, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+		if err != nil {
+			if full > 0 && errors.Is(err, ErrNoAvailableAccounts) {
+				err = fmt.Errorf("%w: %w", err, ErrAccountSessionCapacityFull)
+			}
+			return selection, decision, err
+		}
+		if selection == nil || selection.Account == nil {
+			if full > 0 {
+				return nil, decision, fmt.Errorf("%w: %w", ErrNoAvailableAccounts, ErrAccountSessionCapacityFull)
+			}
+			return selection, decision, nil
+		}
+		account := selection.Account
+		if s.concurrencyService.AdmitAccountSession(ctx, account, sessionHash, decision.StickyPreviousHit) {
+			if account.tracksSessionCapacity() {
+				// The accounts that failed this request no longer serve its session.
+				for failedID := range excludedIDs {
+					s.concurrencyService.ForgetAccountSession(ctx, failedID, sessionHash)
+				}
+			}
+			return selection, decision, nil
+		}
+		if selection.ReleaseFunc != nil {
+			selection.ReleaseFunc()
+		}
+		if _, repeated := skipped[account.ID]; repeated {
+			return nil, decision, fmt.Errorf("%w: %w", ErrNoAvailableAccounts, ErrAccountSessionCapacityFull)
+		}
+		if full == 0 {
+			skipped = make(map[int64]struct{}, len(excludedIDs)+1)
+			for id := range excludedIDs {
+				skipped[id] = struct{}{}
+			}
+		}
+		skipped[account.ID] = struct{}{}
+		full++
+	}
+}
+
+// selectAccountAcrossProxyQuarantine wraps selectAccountWithSchedulerBySize with a
 // fail-open second pass for the proxy stream circuit (#5056): when the only
 // reason no account is available is that every candidate sits behind a
 // quarantined proxy, the quarantine must degrade to a preference instead of
 // zeroing out capacity. The retry re-runs the exact same selection with the
 // quarantine checks bypassed, so healthy proxies always win the first pass
 // and quarantined ones only serve when nothing else can.
-func (s *OpenAIGatewayService) selectAccountWithScheduler(
+func (s *OpenAIGatewayService) selectAccountAcrossProxyQuarantine(
 	ctx context.Context,
 	groupID *int64,
 	previousResponseID string,

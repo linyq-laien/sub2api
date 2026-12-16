@@ -1330,6 +1330,11 @@ export interface OverloadCooldownSettings {
     failure_threshold: number;
     cooldown_hours: number;
   };
+  openai_backoff?: {
+    enabled: boolean;
+    max_cooldown_minutes: number;
+    recovery_step_minutes: number;
+  };
 }
 
 export async function getOverloadCooldownSettings(): Promise<OverloadCooldownSettings> {

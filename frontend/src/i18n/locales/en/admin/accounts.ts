@@ -1150,6 +1150,22 @@ export default {
 	    thresholdHint: 'Selected windows are evaluated independently. Enter 0.1–100; both default to 100.',
 	    thresholdInvalid: 'Automatic reset-credit thresholds must be between 0.1% and 100%.'
 	  },
+      // Capacity limits (OpenAI OAuth only)
+      capacityLimits: {
+        title: 'Capacity limits',
+        hint: 'Over a limit the account takes no new sessions. Sessions already running continue.',
+        sessions: {
+          label: 'Active session limit',
+          hint: 'A session is active while it has sent a request within the idle timeout. At the limit, new sessions go to other accounts; when every account is full the request is refused as at capacity.'
+        },
+        inputTokens: {
+          label: 'New input tokens per 10 minutes',
+          hint: 'Counts new input tokens of requests completed in the last 10 minutes, excluding cache reads. Over the limit only new sessions are refused.',
+          limit: 'Token limit',
+          limitPlaceholder: '1000000',
+          tooltip: 'New input tokens in the last 10 minutes: {current} / {max}'
+        }
+      },
       // Quota control (Anthropic OAuth/SetupToken only)
       quotaControl: {
         title: 'Quota Control',

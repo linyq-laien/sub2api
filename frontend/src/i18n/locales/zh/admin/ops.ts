@@ -45,6 +45,8 @@ export default {
         live: '当前调度',
         state: { enabled: '已开启', disabled: '不可调度', paused: '临时暂停', paused_503: '503 暂停', limited: '限流中' },
         concurrency: '并发',
+        sessions: '会话',
+        inputTokens10m: '10 分钟输入',
         until: '至',
         volume: '请求数',
         success: '成功',

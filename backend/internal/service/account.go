@@ -3356,6 +3356,20 @@ func (a *Account) GetMaxSessions() int {
 	return 0
 }
 
+// GetInputTokenWindowLimit 获取 AccountInputTokenWindow 内的新增输入 Token 上限
+// 返回 0 表示未启用
+func (a *Account) GetInputTokenWindowLimit() int64 {
+	if a.Extra == nil {
+		return 0
+	}
+	if v, ok := a.Extra["input_token_window_limit"]; ok {
+		if limit := parseExtraInt(v); limit > 0 {
+			return int64(limit)
+		}
+	}
+	return 0
+}
+
 // GetSessionIdleTimeoutMinutes 获取会话空闲超时分钟数
 // 默认值为 5 分钟
 func (a *Account) GetSessionIdleTimeoutMinutes() int {

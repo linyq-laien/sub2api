@@ -42,6 +42,9 @@ type RateLimitService struct {
 	// OpenAI Team 联动熔断的进程内去重：teamID → 去重窗口截止时间
 	openaiTeamLinkedMu     sync.Mutex
 	openaiTeamLinkedRecent map[string]time.Time
+
+	openAIOverload         openAIOverloadBackoff
+	openAIOverloadNotifier OpenAIOverloadNotifier
 }
 
 type AccountRuntimeBlocker interface {

@@ -207,10 +207,12 @@ type AccountWithConcurrency struct {
 	CurrentConcurrency int                          `json:"current_concurrency"`
 	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
 	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
-	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
+	// 以下字段仅在账号启用相应限制时返回：窗口费用与 RPM 属于 Anthropic OAuth/SetupToken，
+	// 活跃会话数另外适用于 OpenAI OAuth，10 分钟新增输入 Token 仅适用于 OpenAI OAuth
 	CurrentWindowCost *float64 `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int     `json:"active_sessions,omitempty"`     // 当前活跃会话数
 	CurrentRPM        *int     `json:"current_rpm,omitempty"`         // 当前分钟 RPM 计数
+	InputTokens10m    *int64   `json:"input_tokens_10m,omitempty"`    // 最近 10 分钟新增输入 Token
 }
 
 // AccountListItemWithConcurrency is the compact account-list envelope used
@@ -224,6 +226,7 @@ type AccountListItemWithConcurrency struct {
 	CurrentWindowCost  *float64                     `json:"current_window_cost,omitempty"`
 	ActiveSessions     *int                         `json:"active_sessions,omitempty"`
 	CurrentRPM         *int                         `json:"current_rpm,omitempty"`
+	InputTokens10m     *int64                       `json:"input_tokens_10m,omitempty"`
 }
 
 type simpleModeGroupReference struct {
@@ -407,6 +410,23 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 		if h.rpmCache != nil && account.GetBaseRPM() > 0 {
 			if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
 				item.CurrentRPM = &rpm
+			}
+		}
+	}
+
+	if account.IsOpenAIOAuth() && h.sessionLimitCache != nil {
+		if account.GetMaxSessions() > 0 {
+			idleTimeouts := map[int64]time.Duration{account.ID: time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute}
+			if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
+				if count, ok := sessions[account.ID]; ok {
+					item.ActiveSessions = &count
+				}
+			}
+		}
+		if account.GetInputTokenWindowLimit() > 0 {
+			if tokens, err := h.sessionLimitCache.GetInputTokensBatch(ctx, []int64{account.ID}); err == nil {
+				used := tokens[account.ID]
+				item.InputTokens10m = &used
 			}
 		}
 	}
@@ -736,10 +756,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	// 识别需要查询窗口费用、会话数和 RPM 的账号（Anthropic OAuth/SetupToken 且启用了相应功能）
+	// 识别需要查询窗口费用、会话数和 RPM 的账号（Anthropic OAuth/SetupToken 且启用了相应功能），
+	// 以及启用了会话数或输入 Token 上限的 OpenAI OAuth 账号
 	windowCostAccountIDs := make([]int64, 0)
 	sessionLimitAccountIDs := make([]int64, 0)
 	rpmAccountIDs := make([]int64, 0)
+	inputTokenAccountIDs := make([]int64, 0)
 	sessionIdleTimeouts := make(map[int64]time.Duration) // 各账号的会话空闲超时配置
 	for i := range accounts {
 		acc := &accounts[i]
@@ -754,7 +776,21 @@ func (h *AccountHandler) List(c *gin.Context) {
 			if acc.GetBaseRPM() > 0 {
 				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
 			}
+		} else if acc.IsOpenAIOAuth() {
+			if acc.GetMaxSessions() > 0 {
+				sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
+				sessionIdleTimeouts[acc.ID] = time.Duration(acc.GetSessionIdleTimeoutMinutes()) * time.Minute
+			}
+			if acc.GetInputTokenWindowLimit() > 0 {
+				inputTokenAccountIDs = append(inputTokenAccountIDs, acc.ID)
+			}
 		}
+	}
+
+	// 最近 10 分钟新增输入 Token（Redis MGET，低开销）
+	var inputTokens map[int64]int64
+	if len(inputTokenAccountIDs) > 0 && h.sessionLimitCache != nil {
+		inputTokens, _ = h.sessionLimitCache.GetInputTokensBatch(c.Request.Context(), inputTokenAccountIDs)
 	}
 
 	// 始终获取 RPM 计数（Redis GET，极低开销）
@@ -841,6 +877,10 @@ func (h *AccountHandler) List(c *gin.Context) {
 			}
 		}
 
+		if tokens, ok := inputTokens[acc.ID]; ok {
+			item.InputTokens10m = &tokens
+		}
+
 		result[i] = item
 	}
 
@@ -858,6 +898,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 				CurrentWindowCost:  item.CurrentWindowCost,
 				ActiveSessions:     item.ActiveSessions,
 				CurrentRPM:         item.CurrentRPM,
+				InputTokens10m:     item.InputTokens10m,
 			}
 		}
 		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true)

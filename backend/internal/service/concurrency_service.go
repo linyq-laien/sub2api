@@ -231,6 +231,14 @@ const (
 type ConcurrencyService struct {
 	cache ConcurrencyCache
 
+	// accountSlotLimit may lower an account's concurrency for one acquisition.
+	// It is set once while the services are wired, before any request runs.
+	accountSlotLimit func(accountID int64, maxConcurrency int) int
+
+	// sessionLimits counts sessions and input tokens per account; see
+	// account_session_capacity.go. Nil when capacity limits are not wired.
+	sessionLimits SessionLimitCache
+
 	accountLoadCacheTTL atomic.Int64
 	accountLoadCacheMu  sync.RWMutex
 	accountLoadCache    map[string]cachedAccountLoadBatch
@@ -250,6 +258,13 @@ func NewConcurrencyService(cache ConcurrencyCache) *ConcurrencyService {
 	}
 	svc.SetAccountLoadBatchCacheTTL(defaultAccountLoadBatchCacheTTL)
 	return svc
+}
+
+// SetAccountSlotLimiter installs a hook that may lower the concurrency an
+// account is acquired with, e.g. while it ramps back up after an upstream
+// overload. The hook receives the configured limit and returns the one to use.
+func (s *ConcurrencyService) SetAccountSlotLimiter(limit func(accountID int64, maxConcurrency int) int) {
+	s.accountSlotLimit = limit
 }
 
 // AcquireOpenAIWSIngressLease atomically reserves one live ingress connection
@@ -346,6 +361,9 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			Acquired:    true,
 			ReleaseFunc: func() {}, // no-op
 		}, nil
+	}
+	if s.accountSlotLimit != nil {
+		maxConcurrency = s.accountSlotLimit(accountID, maxConcurrency)
 	}
 
 	// Generate unique request ID for this slot

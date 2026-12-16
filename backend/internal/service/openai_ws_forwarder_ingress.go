@@ -505,6 +505,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 		}
 		normalized = policyApplied
+		setOpsUpstreamServiceTier(c, account, extractOpenAIServiceTierFromBody(normalized))
 		ingressSessionOriginalModel = originalModel
 
 		return openAIWSClientPayload{

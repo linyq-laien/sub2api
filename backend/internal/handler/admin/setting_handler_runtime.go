@@ -81,14 +81,16 @@ func (h *SettingHandler) GetOverloadCooldownSettings(c *gin.Context) {
 		Enabled:         settings.Enabled,
 		CooldownMinutes: settings.CooldownMinutes,
 		OpenAI503:       settings.OpenAI503,
+		OpenAIBackoff:   settings.OpenAIBackoff,
 	})
 }
 
 // UpdateOverloadCooldownSettingsRequest 更新过载冷却配置请求
 type UpdateOverloadCooldownSettingsRequest struct {
-	Enabled         bool                       `json:"enabled"`
-	CooldownMinutes int                        `json:"cooldown_minutes"`
-	OpenAI503       *service.OpenAI503Settings `json:"openai_503"`
+	Enabled         bool                                   `json:"enabled"`
+	CooldownMinutes int                                    `json:"cooldown_minutes"`
+	OpenAI503       *service.OpenAI503Settings             `json:"openai_503"`
+	OpenAIBackoff   *service.OpenAIOverloadBackoffSettings `json:"openai_backoff"`
 }
 
 // UpdateOverloadCooldownSettings 更新过载冷却配置
@@ -104,6 +106,7 @@ func (h *SettingHandler) UpdateOverloadCooldownSettings(c *gin.Context) {
 		Enabled:         req.Enabled,
 		CooldownMinutes: req.CooldownMinutes,
 		OpenAI503:       req.OpenAI503,
+		OpenAIBackoff:   req.OpenAIBackoff,
 	}
 
 	if err := h.settingService.SetOverloadCooldownSettings(c.Request.Context(), settings); err != nil {
@@ -121,6 +124,7 @@ func (h *SettingHandler) UpdateOverloadCooldownSettings(c *gin.Context) {
 		Enabled:         updatedSettings.Enabled,
 		CooldownMinutes: updatedSettings.CooldownMinutes,
 		OpenAI503:       updatedSettings.OpenAI503,
+		OpenAIBackoff:   updatedSettings.OpenAIBackoff,
 	})
 }
 

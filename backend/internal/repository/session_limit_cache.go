@@ -31,6 +31,10 @@ const (
 
 	// 窗口费用缓存 TTL（30秒）
 	windowCostCacheTTL = 30 * time.Second
+
+	// 新增输入 Token 窗口键前缀，按分钟分桶
+	// 格式: input_tokens:account:{accountID}:{unixMinute}
+	inputTokenWindowKeyPrefix = "input_tokens:account:"
 )
 
 var (
@@ -197,6 +201,11 @@ func windowCostKey(accountID int64) string {
 	return fmt.Sprintf("%s%d", windowCostKeyPrefix, accountID)
 }
 
+// inputTokenWindowKey 生成某一分钟的新增输入 Token 分桶键
+func inputTokenWindowKey(accountID, unixMinute int64) string {
+	return fmt.Sprintf("%s%d:%d", inputTokenWindowKeyPrefix, accountID, unixMinute)
+}
+
 // RegisterSession 注册会话活动
 func (c *sessionLimitCache) RegisterSession(ctx context.Context, accountID int64, sessionUUID string, maxSessions int, idleTimeout time.Duration) (bool, error) {
 	if sessionUUID == "" || maxSessions <= 0 {
@@ -361,5 +370,54 @@ func (c *sessionLimitCache) GetWindowCostBatch(ctx context.Context, accountIDs [
 		}
 	}
 
+	return results, nil
+}
+
+// ========== 新增输入 Token 窗口实现 ==========
+
+// AddInputTokens 累加到当前分钟的分桶，分桶在滑出窗口后自动过期
+func (c *sessionLimitCache) AddInputTokens(ctx context.Context, accountID int64, tokens int64) error {
+	if tokens <= 0 {
+		return nil
+	}
+	key := inputTokenWindowKey(accountID, time.Now().Unix()/60)
+	pipe := c.rdb.Pipeline()
+	pipe.IncrBy(ctx, key, tokens)
+	pipe.Expire(ctx, key, service.AccountInputTokenWindow+time.Minute)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// GetInputTokensBatch 汇总各账号窗口内所有分钟分桶
+func (c *sessionLimitCache) GetInputTokensBatch(ctx context.Context, accountIDs []int64) (map[int64]int64, error) {
+	results := make(map[int64]int64, len(accountIDs))
+	if len(accountIDs) == 0 {
+		return results, nil
+	}
+
+	buckets := int(service.AccountInputTokenWindow / time.Minute)
+	currentMinute := time.Now().Unix() / 60
+	keys := make([]string, 0, len(accountIDs)*buckets)
+	for _, accountID := range accountIDs {
+		for age := range buckets {
+			keys = append(keys, inputTokenWindowKey(accountID, currentMinute-int64(age)))
+		}
+	}
+
+	vals, err := c.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, accountID := range accountIDs {
+		var total int64
+		for _, val := range vals[i*buckets : (i+1)*buckets] {
+			if v, ok := val.(string); ok {
+				if tokens, err := strconv.ParseInt(v, 10, 64); err == nil {
+					total += tokens
+				}
+			}
+		}
+		results[accountID] = total
+	}
 	return results, nil
 }

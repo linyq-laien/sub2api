@@ -45,6 +45,12 @@ type OpsAccountTraffic struct {
 	InUse       *int       `json:"in_use"`
 	State       string     `json:"state"`
 	PauseUntil  *time.Time `json:"pause_until,omitempty"`
+	// Live load against the account's capacity limits. The two counts are null
+	// for accounts whose sessions are not counted; a limit of 0 means none.
+	ActiveSessions  *int   `json:"active_sessions"`
+	MaxSessions     int    `json:"max_sessions"`
+	InputTokens10m  *int64 `json:"input_tokens_10m"`
+	InputTokenLimit int64  `json:"input_token_limit"`
 	OpsTrafficMetrics
 }
 
@@ -96,8 +102,10 @@ func (s *OpsService) GetAccountTraffic(ctx context.Context, filter *OpsDashboard
 		return nil, err
 	}
 	var loads map[int64]*AccountLoadInfo
+	var sessionLoads map[int64]AccountSessionLoad
 	if s.IsRealtimeMonitoringEnabled(ctx) {
 		loads = s.getAccountsLoadMapBestEffort(ctx, accounts)
+		sessionLoads = s.concurrencyService.AccountSessionLoads(ctx, accounts)
 	}
 	rows := make([]OpsAccountTraffic, len(buckets))
 	for i := range buckets {
@@ -108,6 +116,10 @@ func (s *OpsService) GetAccountTraffic(ctx context.Context, filter *OpsDashboard
 		row.OpsTrafficMetrics = b.OpsTrafficMetrics
 		if load := loads[a.ID]; load != nil {
 			row.InUse = &load.CurrentConcurrency
+		}
+		if load, counted := sessionLoads[a.ID]; counted {
+			row.ActiveSessions, row.InputTokens10m = &load.ActiveSessions, &load.InputTokens
+			row.MaxSessions, row.InputTokenLimit = a.GetMaxSessions(), a.GetInputTokenWindowLimit()
 		}
 		switch {
 		case openAI503Paused(a):

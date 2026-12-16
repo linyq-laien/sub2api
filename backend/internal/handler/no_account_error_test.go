@@ -235,6 +235,33 @@ func TestClassifyNoAccountError_FromGin_NilContextStillSafe(t *testing.T) {
 	require.Empty(t, service.OpsClientBusinessLimitedReason(nil))
 }
 
+// A pool whose remaining accounts are at their session limit is full, not
+// broken: the client gets a retryable 429 that says so, even when other
+// accounts in the pool are cooling at the same time.
+func TestClassifySelectionFailureError_AccountsAtSessionCapacity(t *testing.T) {
+	fallback := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable", RetryAfterSeconds: 42}
+	selectionErr := fmt.Errorf("%w: %w",
+		fmt.Errorf("%w supporting model: gpt-6.3-astra (pool=3, filtered: model_rate_limited=2)", service.ErrNoAvailableAccounts),
+		service.ErrAccountSessionCapacityFull,
+	)
+
+	got := classifySelectionFailureError(selectionErr, fallback)
+
+	require.Equal(t, http.StatusTooManyRequests, got.Status)
+	require.Equal(t, "rate_limit_error", got.ErrType)
+	require.Contains(t, got.Message, "at capacity")
+	require.Equal(t, 42, got.RetryAfterSeconds)
+
+	modelNotFound := noAccountErrorClassification{Status: http.StatusNotFound, ErrType: "model_not_found", ModelNotFound: true}
+	require.Equal(t, modelNotFound, classifySelectionFailureError(selectionErr, modelNotFound))
+
+	// The Anthropic-compatible path reports capacity the same way, and leaves
+	// every other selection failure as it classified it before.
+	require.Equal(t, got, classifySessionCapacityError(selectionErr, fallback))
+	rateLimited := fmt.Errorf("%w supporting model: gpt-6.3-astra (pool=3, filtered: model_rate_limited=3)", service.ErrNoAvailableAccounts)
+	require.Equal(t, fallback, classifySessionCapacityError(rateLimited, fallback))
+}
+
 // 权威的 404 model_not_found 不能被"账号被限流"的 429 盖掉。
 //
 // 选号失败的错误串同时携带多种过滤原因，例如

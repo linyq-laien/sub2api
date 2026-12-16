@@ -1263,6 +1263,22 @@ export default {
 	    thresholdHint: '勾选的窗口独立判断，任一达到自身阈值即触发。可填写 0.1–100，默认均为 100。',
 	    thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。'
 	  },
+      // Capacity limits (OpenAI OAuth only)
+      capacityLimits: {
+        title: '容量保护',
+        hint: '账号达到上限后不再接收新会话，已在进行的会话不受影响。',
+        sessions: {
+          label: '活跃会话数上限',
+          hint: '活跃会话指空闲超时时间内发过请求的会话。达到上限后新会话分配给其他账号，所有账号都满时返回「容量已满」。'
+        },
+        inputTokens: {
+          label: '10 分钟新增输入 Token 上限',
+          hint: '按最近 10 分钟已完成请求的新增输入 Token 统计，不含缓存读取。超过后只拒绝新会话。',
+          limit: 'Token 上限',
+          limitPlaceholder: '1000000',
+          tooltip: '最近 10 分钟新增输入 Token：{current} / {max}'
+        }
+      },
       // Quota control (Anthropic OAuth/SetupToken only)
       quotaControl: {
         title: '配额控制',

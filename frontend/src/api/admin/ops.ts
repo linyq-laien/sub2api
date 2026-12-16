@@ -39,6 +39,10 @@ export interface OpsAccountTraffic extends OpsTrafficMetrics {
   account_name: string
   concurrency: number
   in_use: number | null
+  active_sessions: number | null
+  max_sessions: number
+  input_tokens_10m: number | null
+  input_token_limit: number
   state: 'enabled' | 'disabled' | 'limited' | 'paused' | 'paused_503'
   pause_until?: string
 }

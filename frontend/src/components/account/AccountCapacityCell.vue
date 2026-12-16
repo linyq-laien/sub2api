@@ -21,6 +21,13 @@
       </svg>
     </CapacityBadge>
 
+    <!-- 10 分钟新增输入 Token 限制 -->
+    <CapacityBadge v-if="showInputTokenWindow" :color-class="inputTokenWindowClass" :tooltip="inputTokenWindowTooltip" :current="formatTokens(inputTokens10m)" :max="formatTokens(account.input_token_window_limit!)">
+      <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" />
+      </svg>
+    </CapacityBadge>
+
     <!-- RPM 限制 -->
     <CapacityBadge v-if="showRpmLimit" :color-class="rpmClass" :tooltip="rpmTooltip" :current="currentRPM" :max="account.base_rpm!" :suffix="rpmStrategyTag">
       <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
@@ -40,6 +47,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
+import { formatCompactNumber } from '@/utils/format'
 import CapacityBadge from '@/components/account/CapacityBadge.vue'
 import QuotaBadge from '@/components/account/QuotaBadge.vue'
 
@@ -96,8 +104,12 @@ const windowCostTooltip = computed(() => {
 })
 
 // ====== 会话限制 ======
+const isOpenAIOAuth = computed(() =>
+  props.account.platform === 'openai' && props.account.type === 'oauth'
+)
+
 const showSessionLimit = computed(() =>
-  isAnthropicOAuthOrSetupToken.value &&
+  (isAnthropicOAuthOrSetupToken.value || isOpenAIOAuth.value) &&
   props.account.max_sessions != null &&
   props.account.max_sessions > 0
 )
@@ -120,6 +132,36 @@ const sessionLimitTooltip = computed(() => {
   const idle = props.account.session_idle_timeout_minutes || 5
   if (current >= max) return t('admin.accounts.capacity.sessions.full', { idle })
   return t('admin.accounts.capacity.sessions.normal', { idle })
+})
+
+// ====== 10 分钟新增输入 Token ======
+const showInputTokenWindow = computed(() =>
+  isOpenAIOAuth.value &&
+  props.account.input_token_window_limit != null &&
+  props.account.input_token_window_limit > 0
+)
+
+const inputTokens10m = computed(() => props.account.input_tokens_10m ?? 0)
+
+// 紧凑格式：850K、1.2M（整数不带小数位）
+const formatTokens = (value: number) =>
+  formatCompactNumber(value, { allowBillions: false }).replace(/\.0(?=[KM]$)/, '')
+
+const inputTokenWindowClass = computed(() => {
+  if (!showInputTokenWindow.value) return ''
+  const current = inputTokens10m.value
+  const limit = props.account.input_token_window_limit || 0
+  if (current >= limit) return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+  if (current >= limit * 0.8) return 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
+  return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+})
+
+const inputTokenWindowTooltip = computed(() => {
+  if (!showInputTokenWindow.value) return ''
+  return t('admin.accounts.capacityLimits.inputTokens.tooltip', {
+    current: inputTokens10m.value.toLocaleString(),
+    max: (props.account.input_token_window_limit || 0).toLocaleString()
+  })
 })
 
 // ====== RPM ======

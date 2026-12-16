@@ -87,6 +87,40 @@ func (s *SessionLimitCacheSuite) TestUnregisterSession_OnlyTargetsSpecifiedSessi
 	s.True(active, "B 不应受影响")
 }
 
+// TestInputTokenWindow_SumsOnlyBucketsInsideTheWindow 验证窗口用量按账号汇总，
+// 滑出窗口的分桶不计入，没有用量的账号为 0。
+func (s *SessionLimitCacheSuite) TestInputTokenWindow_SumsOnlyBucketsInsideTheWindow() {
+	s.RequireNoError(s.cache.AddInputTokens(s.ctx, 201, 700), "AddInputTokens")
+	s.RequireNoError(s.cache.AddInputTokens(s.ctx, 201, 300), "AddInputTokens")
+	s.RequireNoError(s.cache.AddInputTokens(s.ctx, 202, 50), "AddInputTokens")
+	s.RequireNoError(s.cache.AddInputTokens(s.ctx, 202, 0), "零用量应为 no-op")
+
+	minute := time.Now().Unix() / 60
+	buckets := int64(service.AccountInputTokenWindow / time.Minute)
+	// 窗口内较早的分桶计入；刚滑出窗口的分桶不计入。
+	s.RequireNoError(s.rdb.Set(s.ctx, inputTokenWindowKey(201, minute-buckets+2), 40, time.Minute).Err(), "seed old bucket")
+	s.RequireNoError(s.rdb.Set(s.ctx, inputTokenWindowKey(201, minute-buckets), 9999, time.Minute).Err(), "seed expired bucket")
+
+	used, err := s.cache.GetInputTokensBatch(s.ctx, []int64{201, 202, 203})
+	s.RequireNoError(err, "GetInputTokensBatch")
+	s.Equal(map[int64]int64{201: 1040, 202: 50, 203: 0}, used)
+}
+
+// TestInputTokenWindow_BucketsExpireAfterTheWindow 验证分桶自带过期时间，
+// 持续有流量的账号不会累积无限多的键。
+func (s *SessionLimitCacheSuite) TestInputTokenWindow_BucketsExpireAfterTheWindow() {
+	minute := time.Now().Unix() / 60
+	s.RequireNoError(s.cache.AddInputTokens(s.ctx, 204, 10), "AddInputTokens")
+
+	ttl, err := s.rdb.TTL(s.ctx, inputTokenWindowKey(204, minute)).Result()
+	if err == nil && ttl < 0 {
+		// 写入恰好跨过分钟边界
+		ttl, err = s.rdb.TTL(s.ctx, inputTokenWindowKey(204, minute+1)).Result()
+	}
+	s.RequireNoError(err, "TTL")
+	s.AssertTTLWithin(ttl, service.AccountInputTokenWindow, service.AccountInputTokenWindow+time.Minute)
+}
+
 func TestSessionLimitCacheSuite(t *testing.T) {
 	suite.Run(t, new(SessionLimitCacheSuite))
 }

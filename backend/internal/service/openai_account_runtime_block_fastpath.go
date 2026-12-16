@@ -102,12 +102,16 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		scheduleOpenCodeGoUsageActivity(s.deferredService, account)
 	}
 	// One shed request is transient. Only the explicit rolling OAuth policy
-	// may promote repeated overloads to an account-wide scheduling pause.
+	// may promote repeated overloads to an account-wide scheduling pause, and
+	// only an upstream-supplied wait cools the overloaded model.
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
 		if s != nil && s.rateLimitService.observeOpenAI503(ctx, account, statusCode, responseBody) {
 			return true
 		}
 		model := firstRequestedModel(canonicalModel)
+		if s != nil && s.rateLimitService.cooldownOpenAIOverloadedModel(ctx, account, headers, responseBody, model) {
+			return true
+		}
 		if s != nil && s.rateLimitService != nil && model != "" && account.IsTempUnschedulableEnabled() {
 			ruleBody := openAICapacityShedRuleBody(responseBody)
 			matches := matchTempUnschedulableRules(account, statusCode, ruleBody)
@@ -398,6 +402,7 @@ func (s *OpenAIGatewayService) ClearAccountSchedulingBlock(accountID int64) {
 	if s == nil || accountID <= 0 {
 		return
 	}
+	s.rateLimitService.resetOpenAIOverloadBackoff(accountID)
 	mu := s.openAIAccountRuntimeBlockLock(accountID)
 	mu.Lock()
 	defer mu.Unlock()

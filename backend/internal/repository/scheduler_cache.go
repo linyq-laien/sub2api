@@ -1702,6 +1702,9 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"rpm_sticky_buffer",
 		"max_sessions",
 		"session_idle_timeout_minutes",
+		// OpenAI OAuth 的容量保护在选号后按本投影判定：缺失时 GetInputTokenWindowLimit()
+		// 返回 0，已配置的 Token 上限不会生效。
+		"input_token_window_limit",
 		"openai_oauth_responses_websockets_v2_enabled",
 		"openai_oauth_responses_websockets_v2_mode",
 		"openai_apikey_responses_websockets_v2_enabled",

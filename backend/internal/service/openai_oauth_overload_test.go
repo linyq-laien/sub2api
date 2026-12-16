@@ -107,7 +107,7 @@ func TestOpenAI503StopsReplayAndExcludesEvenLastAccount(t *testing.T) {
 	require.WithinDuration(t, time.Now().Add(48*time.Hour), until, 2*time.Second)
 	account.TempUnschedulableUntil = &until
 	account.TempUnschedulableReason = repo.reason
-	require.True(t, gateway.OpenAI503PauseActive(ctx, account))
+	require.True(t, gateway.OpenAIOverloadPauseActive(ctx, account, "gpt-6.3-astra"))
 	gateway.accountRepo = stubOpenAIAccountRepo{accounts: []Account{*account}}
 	sel, err := gateway.SelectAccountWithLoadAwareness(ctx, nil, "", "gpt-6.3-astra", nil)
 	require.Error(t, err)

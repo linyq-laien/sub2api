@@ -5,6 +5,7 @@ import Icon from '@/components/icons/Icon.vue'
 import type { OpsAccountTraffic, OpsTrafficScope } from '@/api/admin/ops'
 import OpsAccountHealth from './OpsAccountHealth.vue'
 import OpsTrafficHealthBadge from './OpsTrafficHealthBadge.vue'
+import { formatCompactNumber } from '@/utils/format'
 import { formatDateTime } from '../utils/opsFormatters'
 import { gatewayCodes, percent, trafficHealth, type trafficSummary } from '../utils/accountTraffic'
 
@@ -39,6 +40,10 @@ const pageSize = 10
 const total = (row: OpsAccountTraffic) => row.success + row.failed
 const failureRate = (row: OpsAccountTraffic) => total(row) ? row.failed / total(row) : -1
 const format = (n: number) => n.toLocaleString(locale.value)
+const compact = (n: number) => formatCompactNumber(n, { allowBillions: false }).replace(/\.0(?=[KM]$)/, '')
+const loadTone = (value: number, cap: number) => cap > 0 && value >= cap
+  ? 'text-rose-600 dark:text-rose-400'
+  : cap > 0 && value >= cap * 0.8 ? 'text-amber-700 dark:text-amber-400' : ''
 const hasError = (row: OpsAccountTraffic, code: 502 | 503) => row[`final_${code}`] > 0 || row[`upstream_${code}`] > 0
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -137,6 +142,10 @@ watch(pages, n => { page.value = Math.max(1, Math.min(n, page.value)) })
               <div class="mt-1 text-gray-500 dark:text-gray-400">
                 <template v-if="row.pause_until">{{ t('admin.ops.traffic.until') }} {{ formatDateTime(row.pause_until).slice(0, 11) }}</template>
                 <template v-else>{{ t('admin.ops.traffic.concurrency') }} {{ row.in_use ?? '—' }} / {{ row.concurrency }}</template>
+              </div>
+              <div v-if="row.active_sessions != null" class="mt-0.5 flex flex-wrap gap-x-3 text-gray-500 dark:text-gray-400 max-lg:justify-end">
+                <span class="whitespace-nowrap">{{ t('admin.ops.traffic.sessions') }} <b class="font-medium" :class="loadTone(row.active_sessions, row.max_sessions)">{{ row.active_sessions }}<template v-if="row.max_sessions > 0"> / {{ row.max_sessions }}</template></b></span>
+                <span v-if="row.input_tokens_10m != null" class="whitespace-nowrap">{{ t('admin.ops.traffic.inputTokens10m') }} <b class="font-medium" :class="loadTone(row.input_tokens_10m, row.input_token_limit)">{{ compact(row.input_tokens_10m) }}<template v-if="row.input_token_limit > 0"> / {{ compact(row.input_token_limit) }}</template></b></span>
               </div>
             </td>
             <td class="col-span-2 px-1 align-middle lg:px-2 lg:text-right">

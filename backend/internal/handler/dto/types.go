@@ -256,10 +256,13 @@ type Account struct {
 	WindowCostLimit         *float64 `json:"window_cost_limit,omitempty"`
 	WindowCostStickyReserve *float64 `json:"window_cost_sticky_reserve,omitempty"`
 
-	// 会话数量控制（仅 Anthropic OAuth/SetupToken 账号有效）
+	// 会话数量控制（Anthropic OAuth/SetupToken 与 OpenAI OAuth 账号有效）
 	// 从 extra 字段提取，方便前端显示和编辑
 	MaxSessions           *int `json:"max_sessions,omitempty"`
 	SessionIdleTimeoutMin *int `json:"session_idle_timeout_minutes,omitempty"`
+
+	// 10 分钟新增输入 Token 上限（仅 OpenAI OAuth 账号有效）
+	InputTokenWindowLimit *int64 `json:"input_token_window_limit,omitempty"`
 
 	// RPM 限制（仅 Anthropic OAuth/SetupToken 账号有效）
 	// 从 extra 字段提取，方便前端显示和编辑
@@ -384,6 +387,7 @@ type AccountListItem struct {
 	WindowCostStickyReserve *float64 `json:"window_cost_sticky_reserve,omitempty"`
 	MaxSessions             *int     `json:"max_sessions,omitempty"`
 	SessionIdleTimeoutMin   *int     `json:"session_idle_timeout_minutes,omitempty"`
+	InputTokenWindowLimit   *int64   `json:"input_token_window_limit,omitempty"`
 	BaseRPM                 *int     `json:"base_rpm,omitempty"`
 	RPMStrategy             *string  `json:"rpm_strategy,omitempty"`
 	RPMStickyBuffer         *int     `json:"rpm_sticky_buffer,omitempty"`
