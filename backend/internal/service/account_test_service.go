@@ -1237,6 +1237,9 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
 	}
+	if isGrokRequestRejection(resp.StatusCode, responseBody) {
+		return
+	}
 	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
 	if snapshot != nil && s.accountRepo != nil {
@@ -1263,9 +1266,6 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		}
 		return
 	}
-	if isGrokContentPolicyRejection(resp.StatusCode, responseBody) {
-		return
-	}
 	decision := classifyGrokUpstreamFailure(resp.StatusCode, responseBody, "")
 	if decision.Class == GrokFailureFreeUsage {
 		if resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now); limited && resetAt.After(now) {
@@ -1289,6 +1289,10 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	case http.StatusPaymentRequired:
 		cooldown, reason = 30*time.Minute, "grok payment required"
 	case http.StatusForbidden:
+		// A single ambiguous diagnostic probe is not an entitlement failure.
+		if grokForbiddenScopeOf(responseBody) != grokForbiddenAccount {
+			return
+		}
 		cooldown, reason = 30*time.Minute, "grok entitlement or subscription tier denied"
 	default:
 		if resp.StatusCode >= 500 {

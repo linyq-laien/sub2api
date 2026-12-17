@@ -115,9 +115,12 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			if errors.As(openErr, &dialErr) && dialErr.StatusCode > 0 {
 				statusCode = dialErr.StatusCode
 			}
-			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
+			retry := h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), c, account, statusCode, []byte(openErr.Error()))
 			release()
 			release = nil
+			if !retry {
+				break
+			}
 			failed[account.ID] = struct{}{}
 			continue
 		}

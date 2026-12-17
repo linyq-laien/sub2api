@@ -16,13 +16,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIsGrokContentPolicyRejection(t *testing.T) {
+func TestIsGrokRequestRejection(t *testing.T) {
 	tests := []struct {
 		name   string
 		status int
 		body   string
 		want   bool
 	}{
+		{
+			name:   "flat prompt refusal",
+			status: http.StatusForbidden,
+			body:   `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`,
+			want:   true,
+		},
+		{
+			name:   "typographic plain text refusal",
+			status: http.StatusForbidden,
+			body:   "I’m sorry, I can’t help with that request.",
+			want:   true,
+		},
+		{
+			name:   "suspension overrides prompt refusal",
+			status: http.StatusForbidden,
+			body:   `{"error":{"code":"account_suspended","message":"I'm sorry, I can't help with that request."}}`,
+			want:   false,
+		},
 		{
 			name:   "new sensitive code",
 			status: http.StatusForbidden,
@@ -111,7 +129,7 @@ func TestIsGrokContentPolicyRejection(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, isGrokContentPolicyRejection(tt.status, []byte(tt.body)))
+			require.Equal(t, tt.want, isGrokRequestRejection(tt.status, []byte(tt.body)))
 		})
 	}
 }
@@ -311,6 +329,44 @@ func TestGrokPermissionDeniedContentRefusalDoesNotMutateOrFailover(t *testing.T)
 	require.Zero(t, repo.updateCalls)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.False(t, svc.shouldFailoverGrokUpstreamError(http.StatusForbidden, body))
+}
+
+func TestGrokAmbiguous403IndependentRequests(t *testing.T) {
+	repo := &grokQuotaAccountRepo{}
+	svc := &OpenAIGatewayService{accountRepo: repo}
+	a := &Account{ID: 712, Platform: PlatformGrok, Type: AccountTypeOAuth}
+	b := &Account{ID: 713, Platform: PlatformGrok, Type: AccountTypeOAuth}
+	ctx := context.Background()
+	attempt := func() {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		require.True(t, svc.processGrokUpstreamError(ctx, c, a, 403, nil, nil))
+		require.False(t, svc.processGrokUpstreamError(ctx, c, b, 403, nil, []byte("Forbidden")))
+	}
+	attempt()
+	attempt()
+	require.Zero(t, repo.tempUnschedCalls)
+	svc.updateGrokUsageFromResponse(ctx, a, nil, http.StatusOK)
+	attempt()
+	attempt()
+	require.Zero(t, repo.tempUnschedCalls)
+	before := time.Now()
+	attempt()
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Equal(t, a.ID, repo.lastTempUnschedID)
+	require.WithinDuration(t, before.Add(2*time.Minute), repo.lastTempUnschedUntil, time.Second)
+	require.True(t, svc.isOpenAIAccountRuntimeBlocked(a))
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(b))
+}
+
+func TestGrokAmbiguous403RollingWindow(t *testing.T) {
+	var tracker grokForbiddenTracker
+	start := time.Unix(1700000000, 0)
+	require.False(t, tracker.record(1, start))
+	require.False(t, tracker.record(1, start.Add(4*time.Minute)))
+	require.False(t, tracker.record(1, start.Add(6*time.Minute)))
+	require.False(t, tracker.record(2, start.Add(6*time.Minute)))
+	require.True(t, tracker.record(1, start.Add(7*time.Minute)))
+	require.False(t, tracker.record(1, start.Add(8*time.Minute)))
 }
 
 func TestHandleGrokAccountUpstreamErrorEntitlement403KeepsDefaultCooldown(t *testing.T) {

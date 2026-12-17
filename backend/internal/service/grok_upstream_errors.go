@@ -12,30 +12,48 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// isGrokContentPolicyRejection identifies request-scoped safety refusals from
-// xAI. These failures are caused by the prompt or media, so retrying another
-// OAuth account cannot change the outcome and would incorrectly drain a pool.
-// Keep this matcher deliberately narrow: account entitlement and suspension
-// messages may mention policy but must retain the normal account failover path.
-func isGrokContentPolicyRejection(statusCode int, responseBody []byte) bool {
-	if statusCode != http.StatusForbidden || len(responseBody) == 0 {
-		return false
-	}
-	if grokAccountAccessMessage(string(responseBody)) {
-		return false
-	}
+type grokForbiddenScope uint8
 
+const (
+	grokForbiddenUnknown grokForbiddenScope = iota
+	grokForbiddenAccount
+	grokForbiddenRequest
+)
+
+// Explicit account signals take precedence: xAI uses permission-denied for
+// both account restrictions and refusals of a particular prompt or option.
+func grokForbiddenScopeOf(body []byte) grokForbiddenScope {
+	if grokAccountAccessMessage(string(body)) || isGrokSpendingLimitError(body) {
+		return grokForbiddenAccount
+	}
 	var payload any
-	if json.Unmarshal(responseBody, &payload) == nil {
+	if json.Unmarshal(body, &payload) == nil {
 		if grokStructuredAccountAccessMarker(payload) {
-			return false
+			return grokForbiddenAccount
 		}
 		if grokStructuredContentPolicyMarker(payload) {
-			return true
+			return grokForbiddenRequest
 		}
 	}
+	if grokContentPolicyMessage(string(body)) {
+		return grokForbiddenRequest
+	}
+	// Match only the provider's refusal, not arbitrary mentions of a team,
+	// restricted feature, or a quote embedded in a longer diagnostic.
+	for _, msg := range grokStructuredErrorMessageCandidates(body) {
+		msg = strings.ToLower(strings.TrimSuffix(msg, "."))
+		msg = strings.ReplaceAll(msg, "’", "'")
+		switch msg {
+		case "i'm sorry, i can't help with that request",
+			"background `transparent` is not available for this team":
+			return grokForbiddenRequest
+		}
+	}
+	return grokForbiddenUnknown
+}
 
-	return grokContentPolicyMessage(string(responseBody))
+func isGrokRequestRejection(statusCode int, body []byte) bool {
+	return statusCode == http.StatusForbidden && grokForbiddenScopeOf(body) == grokForbiddenRequest
 }
 
 func grokStructuredAccountAccessMarker(value any) bool {
@@ -117,6 +135,7 @@ func isGrokAccountAccessCode(value string) bool {
 		"user_disabled",
 		"subscription_required",
 		"entitlement_required",
+		"entitlement_denied",
 		"not_entitled",
 		"plan_required":
 		// permission-denied is omitted: xAI reuses it for both entitlement
@@ -138,6 +157,8 @@ func grokAccountAccessMessage(value string) bool {
 		"user has been suspended",
 		"subscription required",
 		"entitlement required",
+		"entitlement denied",
+		"access to the chat endpoint is denied",
 		"not entitled",
 	} {
 		if strings.Contains(lower, phrase) {
@@ -186,10 +207,10 @@ func grokContentPolicyMessage(value string) bool {
 	return false
 }
 
-func grokContentPolicyClientMessage(responseBody []byte) string {
+func grokRequestRejectionMessage(responseBody []byte) string {
 	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(grokUpstreamErrorMessage(responseBody)))
 	if message == "" {
-		return "Request blocked by upstream content policy"
+		return "Request rejected by upstream"
 	}
 	return message
 }
@@ -230,7 +251,7 @@ func grokUpstreamErrorCode(body []byte) string {
 // Free-usage / empty-output / billing bodies also failover even when the HTTP
 // status alone would not (e.g. 400 with free-usage-exhausted).
 func (s *OpenAIGatewayService) shouldFailoverGrokUpstreamError(statusCode int, responseBody []byte) bool {
-	if isGrokContentPolicyRejection(statusCode, responseBody) {
+	if isGrokRequestRejection(statusCode, responseBody) {
 		return false
 	}
 	// A 422 emitted by xAI's ModelInput decoder is account/runtime compatibility,
@@ -302,7 +323,7 @@ func grokStructuredErrorMessageCandidates(body []byte) []string {
 
 // applyGrokForbiddenPolicy applies an administrator's existing temporary
 // unschedulable rules to a non-content 403. It reports true only when a rule
-// matched; unmatched responses retain the legacy entitlement cooldown.
+// matched; unmatched responses use the scope-aware default policy.
 func (s *OpenAIGatewayService) applyGrokForbiddenPolicy(ctx context.Context, account *Account, responseBody []byte) bool {
 	if account == nil || !account.IsTempUnschedulableEnabled() {
 		return false

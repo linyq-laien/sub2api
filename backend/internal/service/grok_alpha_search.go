@@ -68,7 +68,7 @@ func (s *OpenAIGatewayService) forwardGrokAlphaSearch(ctx context.Context, c *gi
 		if upstreamMsg == "" {
 			upstreamMsg = fmt.Sprintf("upstream returned status %d", resp.StatusCode)
 		}
-		failover := s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody)
+		failover := s.processGrokUpstreamError(stateCtx, c, account, resp.StatusCode, resp.Header, respBody)
 		kind := "http_error"
 		if failover {
 			kind = "failover"
@@ -84,7 +84,6 @@ func (s *OpenAIGatewayService) forwardGrokAlphaSearch(ctx context.Context, c *gi
 			Kind:               kind,
 			Message:            upstreamMsg,
 		})
-		s.handleGrokAccountUpstreamError(stateCtx, account, resp.StatusCode, resp.Header, respBody)
 		if failover {
 			retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)
 			return nil, &UpstreamFailoverError{

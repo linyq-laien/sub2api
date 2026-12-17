@@ -102,6 +102,7 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	if resp.StatusCode >= 400 {
 		return s.handleGrokMediaErrorResponse(ctx, resp, c, account, resp.Header.Get("x-request-id"), endpoint)
 	}
+	s.grokForbidden.reset(account.ID)
 	data, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		return nil, err
@@ -186,16 +187,18 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	if err != nil {
 		return nil, &GrokRealtimeDialError{StatusCode: status, Err: err}
 	}
+	s.grokForbidden.reset(account.ID)
 	return &GrokRealtimeUpstream{conn: conn}, nil
 }
 
 // HandleGrokRealtimeUpstreamError applies the shared Grok account policy to a
-// failed pre-accept WebSocket handshake.
-func (s *OpenAIGatewayService) HandleGrokRealtimeUpstreamError(ctx context.Context, account *Account, statusCode int, body []byte) {
+// failed pre-accept WebSocket handshake and reports whether to try another account.
+func (s *OpenAIGatewayService) HandleGrokRealtimeUpstreamError(ctx context.Context, c *gin.Context, account *Account, statusCode int, body []byte) bool {
 	if statusCode <= 0 {
 		statusCode = http.StatusBadGateway
 	}
-	s.handleGrokAccountUpstreamError(ctx, account, statusCode, nil, body)
+	retry := s.processGrokUpstreamError(ctx, c, account, statusCode, nil, body)
+	return statusCode != http.StatusForbidden || retry
 }
 
 func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin.Context, client *coderws.Conn, upstream *GrokRealtimeUpstream) (bool, error) {

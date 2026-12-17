@@ -536,6 +536,8 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 	if account.Platform == PlatformGrok && account.Type == AccountTypeOAuth && !account.IsShadow() {
 		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, upstreamModel), account, resp.Header, resp.StatusCode)
+	} else if account.Platform == PlatformGrok && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		s.grokForbidden.reset(account.ID)
 	}
 
 	if account.UsesOpenAICodexProtocol() && promptCacheKey != "" {

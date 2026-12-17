@@ -31,6 +31,7 @@ func TestGrokMediaUpstreamErrorFields(t *testing.T) {
 		{"redact code query", 400, `{"error":"Invalid size.","code":"https://example.test?key=secret&n=1"}`, "Invalid size.", "https://example.test?key=***&n=1"},
 		{"unknown object", 400, `{"error":{"debug":"private diagnostic"},"code":{"debug":"private code"}}`, "upstream returned status 400", ""},
 		{"content refusal", 403, `{"code":"permission-denied","error":"Content violates usage guidelines."}`, "Content violates usage guidelines.", "permission-denied"},
+		{"unsupported background", 403, "{\"error\":{\"message\":\"background `transparent` is not available for this team\"}}", "background `transparent` is not available for this team", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)

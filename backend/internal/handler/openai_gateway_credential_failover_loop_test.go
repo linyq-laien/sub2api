@@ -319,6 +319,7 @@ type grokCredentialHandlerUpstream struct {
 	failAccountID int64
 	rateLimitIDs  map[int64]bool
 	failureStatus map[int64]int
+	failureBody   string
 	cancelRequest context.CancelFunc
 }
 
@@ -347,10 +348,14 @@ func (u *grokCredentialHandlerUpstream) Do(req *http.Request, _ string, accountI
 		}, nil
 	}
 	if failureStatus > 0 {
+		body := u.failureBody
+		if body == "" {
+			body = `{"error":{"message":"upstream unavailable"}}`
+		}
 		return &http.Response{
 			StatusCode: failureStatus,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"message":"upstream unavailable"}}`)),
+			Body:       io.NopCloser(bytes.NewBufferString(body)),
 		}, nil
 	}
 	if accountID == failAccountID {
@@ -592,6 +597,37 @@ func TestResponsesGrok429FailoverIsBounded(t *testing.T) {
 		require.NotContains(t, recorder.Body.String(), "healthy-access")
 		require.NotContains(t, recorder.Body.String(), "rate limited")
 	})
+}
+
+func TestResponsesGrok403Isolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tt := range []struct {
+		name   string
+		body   string
+		status int
+		hits   []int64
+	}{
+		{"prompt refusal", `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`, 403, []int64{801}},
+		{"ambiguous refusal", `{"code":"permission-denied","error":"Forbidden"}`, 502, []int64{801, 802}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, repo, upstream, router, cleanup := newGrokCredentialFailoverHandler(t, "all_403")
+			defer cleanup()
+			upstream.failureBody = tt.body
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/openai/v1/responses", bytes.NewBufferString(`{"model":"grok","input":"hello","stream":false}`))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(recorder, req)
+			require.Equal(t, tt.status, recorder.Code, recorder.Body.String())
+			require.Equal(t, tt.hits, upstream.accountHits())
+			require.Empty(t, repo.setTempIDs)
+			require.Empty(t, repo.rateLimitedAccountIDs())
+			if tt.status == http.StatusForbidden {
+				require.Contains(t, recorder.Body.String(), "I can't help with that request")
+				require.Contains(t, recorder.Body.String(), "invalid_request_error")
+			}
+		})
+	}
 }
 
 func TestResponsesGrok402FailoverCooldown(t *testing.T) {
@@ -862,10 +898,11 @@ func newGrokCredentialFailoverHandler(t *testing.T, mode string) (*OpenAIGateway
 			Extra: map[string]any{service.GrokMediaEligibleExtraKey: true},
 		},
 	}
-	if mode == "postmap_cancel" || mode == "first_402" || mode == "first_429" || mode == "all_429" || mode == "mixed_429_500" || mode == "mixed_500_429" || mode == "oauth_429_apikey_500" {
+	threeAccounts := mode == "all_403" || mode == "all_429" || mode == "mixed_429_500" || mode == "mixed_500_429" || mode == "oauth_429_apikey_500"
+	if mode == "postmap_cancel" || mode == "first_402" || mode == "first_429" || threeAccounts {
 		accounts[0].Credentials["expires_at"] = time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
 	}
-	if mode == "all_429" || mode == "mixed_429_500" || mode == "mixed_500_429" || mode == "oauth_429_apikey_500" {
+	if threeAccounts {
 		accounts = append(accounts, service.Account{
 			ID: 803, Name: "untried-healthy", Platform: service.PlatformGrok, Type: service.AccountTypeOAuth,
 			Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: 3,
@@ -909,6 +946,8 @@ func newGrokCredentialFailoverHandler(t *testing.T, mode string) (*OpenAIGateway
 		upstream.failAccountID = 801
 	case "first_429":
 		upstream.rateLimitIDs = map[int64]bool{801: true}
+	case "all_403":
+		upstream.failureStatus = map[int64]int{801: http.StatusForbidden, 802: http.StatusForbidden, 803: http.StatusForbidden}
 	case "all_429":
 		upstream.rateLimitIDs = map[int64]bool{801: true, 802: true}
 	case "mixed_429_500":
