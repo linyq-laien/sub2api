@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -60,7 +62,11 @@ func RegisterGatewayRoutes(
 	clientRequestID := middleware.ClientRequestID()
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
-	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
+	var videoReadEnabled func(context.Context, *service.APIKey) bool
+	if h != nil && h.OpenAIGateway != nil {
+		videoReadEnabled = h.OpenAIGateway.IsVideoReadBridgeEnabledForAPIKey
+	}
+	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver, videoReadEnabled)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
 
 	// 未分组 Key 拦截中间件（按协议格式区分错误响应）
@@ -152,6 +158,27 @@ func RegisterGatewayRoutes(
 			}
 			next(c)
 		}
+	}
+	// /files carries two features: the gateway Files API (stored files inlined
+	// into requests) and temporary MP4 staging for the server-side video_read
+	// bridge. A key whose group opted into the bridge stages uploads as MP4;
+	// otherwise the Files API serves them. Deleting a staged MP4 id always
+	// reaches the staging store first so cleanup never strands quota.
+	filesUploadHandler := func(c *gin.Context) {
+		if videoReadEnabled != nil {
+			if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok && videoReadEnabled(c.Request.Context(), apiKey) {
+				h.OpenAIGateway.UploadVideoFile(c)
+				return
+			}
+		}
+		filesHandler(h.OpenAIGateway.FilesUpload)(c)
+	}
+	filesDeleteHandler := func(c *gin.Context) {
+		if h.OpenAIGateway.HasStagedVideoFile(c) {
+			h.OpenAIGateway.DeleteVideoFile(c)
+			return
+		}
+		filesHandler(h.OpenAIGateway.FilesDelete)(c)
 	}
 	videoGenerationHandler := func(c *gin.Context) {
 		// Video status/content lookups below already allow Composite groups; keep
@@ -296,11 +323,11 @@ func RegisterGatewayRoutes(
 		gateway.GET("/responses/:response_id", getResponseHandler)
 		gateway.DELETE("/responses/:response_id", deleteResponseHandler)
 		// OpenAI Files API: uploads are stored in the gateway and inlined into requests.
-		gateway.POST("/files", filesHandler(h.OpenAIGateway.FilesUpload))
+		gateway.POST("/files", filesUploadHandler)
 		gateway.GET("/files", filesHandler(h.OpenAIGateway.FilesList))
 		gateway.GET("/files/:file_id", filesHandler(h.OpenAIGateway.FilesRetrieve))
 		gateway.GET("/files/:file_id/content", filesHandler(h.OpenAIGateway.FilesContent))
-		gateway.DELETE("/files/:file_id", filesHandler(h.OpenAIGateway.FilesDelete))
+		gateway.DELETE("/files/:file_id", filesDeleteHandler)
 		// OpenAI Chat Completions API: auto-route based on group platform
 		gateway.POST("/chat/completions", func(c *gin.Context) {
 			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
@@ -448,11 +475,11 @@ func RegisterGatewayRoutes(
 	})
 	rootRoute(http.MethodGet, "/responses/:response_id", bodyLimit, getResponseHandler)
 	rootRoute(http.MethodDelete, "/responses/:response_id", bodyLimit, deleteResponseHandler)
-	rootRoute(http.MethodPost, "/files", filesUploadBodyLimit, filesHandler(h.OpenAIGateway.FilesUpload))
+	rootRoute(http.MethodPost, "/files", filesUploadBodyLimit, filesUploadHandler)
 	rootRoute(http.MethodGet, "/files", bodyLimit, filesHandler(h.OpenAIGateway.FilesList))
 	rootRoute(http.MethodGet, "/files/:file_id", bodyLimit, filesHandler(h.OpenAIGateway.FilesRetrieve))
 	rootRoute(http.MethodGet, "/files/:file_id/content", bodyLimit, filesHandler(h.OpenAIGateway.FilesContent))
-	rootRoute(http.MethodDelete, "/files/:file_id", bodyLimit, filesHandler(h.OpenAIGateway.FilesDelete))
+	rootRoute(http.MethodDelete, "/files/:file_id", bodyLimit, filesDeleteHandler)
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
@@ -722,13 +749,20 @@ func dispatchOpenAICompatibleCountTokens(c *gin.Context, compatibleHandler, grok
 	}
 }
 
-func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
+func compositeTargetPlatformMiddleware(
+	resolver *service.CompositeRouteResolver,
+	videoReadEnabled ...func(context.Context, *service.APIKey) bool,
+) gin.HandlerFunc {
 	if resolver == nil {
 		resolver = service.NewCompositeRouteResolver(nil)
 	}
+	var isVideoReadEnabled func(context.Context, *service.APIKey) bool
+	if len(videoReadEnabled) > 0 {
+		isVideoReadEnabled = videoReadEnabled[0]
+	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || c.Request == nil || c.Request.Method == http.MethodGet {
+		if !ok || apiKey == nil || apiKey.Group == nil || c.Request == nil || c.Request.Method == http.MethodGet || isStagedVideoFilesRoute(c.FullPath()) {
 			c.Next()
 			return
 		}
@@ -829,6 +863,14 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI-compatible account in this composite group to support /responses/input_tokens", model))
 					return
 				}
+			} else if isVideoReadEnabled != nil && isCompositePoolResponsesVideoRead(c, decision, body) && isVideoReadEnabled(c.Request.Context(), apiKey) {
+				// 服务端 video_read 桥接仅支持直连 OpenAI OAuth 账号：跨族候选池收窄到 openai，
+				// 避免落入通用网关或其他不具备服务端视频抽帧能力的平台。
+				decision.CandidatePlatforms = openAIOnlyCandidatePlatforms(decision.CandidatePlatforms)
+				if len(decision.CandidatePlatforms) == 0 {
+					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q has no OpenAI account in this composite group to support video_read", model))
+					return
+				}
 			}
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
@@ -839,6 +881,15 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 		c.Next()
+	}
+}
+
+func isStagedVideoFilesRoute(fullPath string) bool {
+	switch fullPath {
+	case "/v1/files", "/files", "/v1/files/:file_id", "/files/:file_id":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -980,6 +1031,34 @@ func isCompositePoolResponsesInputTokens(c *gin.Context, decision service.Compos
 		return false
 	}
 	return service.IsOpenAIResponsesInputTokensRequestPath(c)
+}
+
+func isCompositePoolResponsesVideoRead(c *gin.Context, decision service.CompositeRouteDecision, body []byte) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return false
+	}
+	if strings.TrimSpace(decision.TargetPlatform) != "" || len(decision.CandidatePlatforms) == 0 {
+		return false
+	}
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	if path != "/v1/responses" && path != "/responses" && path != "/backend-api/codex/responses" {
+		return false
+	}
+	if !openaivideo.MayContainVideoReference(body) {
+		return false
+	}
+	_, matched, _ := openaivideo.Reference(body)
+	return matched
+}
+
+func openAIOnlyCandidatePlatforms(candidates []string) []string {
+	out := make([]string, 0, 1)
+	for _, platform := range candidates {
+		if platform == service.PlatformOpenAI {
+			out = append(out, platform)
+		}
+	}
+	return out
 }
 
 // openAICompatibleCandidatePlatforms 返回候选平台中经 OpenAI 网关转发的平台（保持顺序）。

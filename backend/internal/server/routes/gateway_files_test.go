@@ -2,6 +2,8 @@ package routes
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +30,15 @@ func newFilesRoutesTestRouter(group *service.Group, cfg *config.Config) *gin.Eng
 		servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
 			groupID := int64(1)
 			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{GroupID: &groupID, Group: group})
+			// Upload routes stream their multipart body in the handler, so drain it
+			// here to observe the route-level body limit.
+			if c.Request.Method == http.MethodPost {
+				var tooLarge *http.MaxBytesError
+				if _, err := io.Copy(io.Discard, c.Request.Body); errors.As(err, &tooLarge) {
+					c.AbortWithStatus(http.StatusRequestEntityTooLarge)
+					return
+				}
+			}
 			c.Next()
 		}),
 		nil, nil, nil, nil, nil, cfg,
