@@ -56,6 +56,7 @@ const messages: Record<string, string> = {
   'keys.status.inactive': 'Inactive',
   'keys.status.quota_exhausted': 'Quota exhausted',
   'keys.usage': 'Usage',
+  'keys.useKey': 'Use Key',
 }
 
 vi.mock('@/api', () => ({
@@ -241,7 +242,6 @@ const mountView = async () => {
         Select: SelectStub,
         SearchInput: SearchInputStub,
         Icon: IconStub,
-        UseKeyModal: true,
         BulkEditKeysModal: true,
         EndpointPopover: true,
         GroupBadge: true,
@@ -298,6 +298,21 @@ describe('user KeysView column settings', () => {
     getAvailableGroups.mockResolvedValue([])
     getUserGroupRates.mockResolvedValue({})
     isCurrentStep.mockReturnValue(false)
+  })
+
+  it('opens the Feishu doc directly from Use Key without rendering UseKeyModal', async () => {
+    const wrapper = await mountView()
+    try {
+      const link = wrapper.get(`a[href="https://laientech.feishu.cn/wiki/PoHTwvqVLiKEbOkaXORc7IZknJc"]`)
+      expect(link.text()).toContain('Use Key')
+      expect(link.attributes('target')).toBe('_blank')
+      expect(link.attributes('rel')).toContain('noopener')
+      expect(link.attributes('rel')).toContain('noreferrer')
+      expect(wrapper.findComponent({ name: 'UseKeyModal' }).exists()).toBe(false)
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each([
