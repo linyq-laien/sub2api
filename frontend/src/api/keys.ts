@@ -157,6 +157,101 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
   return update(id, { status })
 }
 
+export type KeyDetectApi = 'chat_completions' | 'responses' | 'messages' | 'gemini'
+
+export interface KeyDetectOptions {
+  models: string[]
+  default_model: string
+  default_api: string
+  platform: string
+  apis: string[]
+  warning?: string
+}
+
+export interface KeyDetectCandidate {
+  model: string
+  display_name: string
+  family: string
+  family_name: string
+  score: number
+  probability: number | null
+}
+
+export interface KeyDetectAnalysis {
+  decision: string
+  prediction: string
+  prediction_name: string
+  family_prediction: string
+  family_prediction_name: string
+  results: KeyDetectCandidate[]
+  ranking_score: number | null
+  probability: number | null
+  probability_status: string
+  probability_scope: string | null
+  used_outputs: number
+  diagnostics: Array<{
+    index: number
+    parsed_numbers: number
+    minimum_numbers: number
+    accepted: boolean
+    raw_out_of_range_count: number
+  }>
+  evidence: {
+    insufficient: boolean
+    label: string
+    reason: string
+    threshold: number | null
+    method: string
+  }
+}
+
+export interface KeyDetectSample {
+  state: string
+  text: string
+  raw_text: string
+  count: number
+  expected_count: number
+  first_byte_ms: number | null
+  response_model: string | null
+  response_id: string | null
+  error: string | null
+}
+
+export interface KeyDetectResponse {
+  model: string
+  api: string
+  duration_ms: number
+  bank_built_at: string
+  result: {
+    challenges: Array<{ id: string; expected_count: number; prompt: string }>
+    samples: KeyDetectSample[]
+    analysis: KeyDetectAnalysis | null
+    error: string | null
+  }
+}
+
+export async function getDetectOptions(
+  id: number,
+  options?: { signal?: AbortSignal }
+): Promise<KeyDetectOptions> {
+  const { data } = await apiClient.get<KeyDetectOptions>(`/keys/${id}/detect/options`, {
+    signal: options?.signal
+  })
+  return data
+}
+
+export async function detect(
+  id: number,
+  payload: { model: string; api: string },
+  options?: { signal?: AbortSignal }
+): Promise<KeyDetectResponse> {
+  const { data } = await apiClient.post<KeyDetectResponse>(`/keys/${id}/detect`, payload, {
+    timeout: 360000,
+    signal: options?.signal
+  })
+  return data
+}
+
 export const keysAPI = {
   list,
   getById,
@@ -164,7 +259,9 @@ export const keysAPI = {
   update,
   bulkUpdate,
   delete: deleteKey,
-  toggleStatus
+  toggleStatus,
+  getDetectOptions,
+  detect
 }
 
 export default keysAPI

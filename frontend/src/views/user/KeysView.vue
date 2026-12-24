@@ -413,6 +413,15 @@
                 <Icon name="terminal" size="sm" />
                 <span class="text-xs">{{ t('keys.useKey') }}</span>
               </a>
+              <!-- Model Intelligence Check Button -->
+              <button
+                type="button"
+                @click="openKeyDetectModal(row)"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-purple-50 hover:text-purple-600 dark:hover:bg-purple-900/20 dark:hover:text-purple-400"
+              >
+                <Icon name="beaker" size="sm" />
+                <span class="text-xs">{{ t('keys.detect') }}</span>
+              </button>
               <!-- Import to CC Switch Button -->
               <button
                 v-if="!publicSettings?.hide_ccs_import_button"
@@ -1033,6 +1042,12 @@
       @cancel="showResetRateLimitDialog = false"
     />
 
+    <KeyDetectModal
+      :show="showKeyDetectModal"
+      :api-key="keyDetectTarget"
+      @close="closeKeyDetectModal"
+    />
+
     <!-- CC Switch import options -->
     <BaseDialog
       :show="pendingCcsRow !== null"
@@ -1154,7 +1169,8 @@ const { t } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
-import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
+	import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
+	import KeyDetectModal from '@/components/keys/KeyDetectModal.vue'
 	import DataTable from '@/components/common/DataTable.vue'
 	import Pagination from '@/components/common/Pagination.vue'
 	import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -1299,6 +1315,8 @@ const columns = computed<Column[]>(() =>
 const apiKeys = ref<ApiKey[]>([])
 const selectedIds = ref<number[]>([])
 const showBulkEditModal = ref(false)
+const showKeyDetectModal = ref(false)
+const keyDetectTarget = ref<ApiKey | null>(null)
 const selectedApiKeys = computed(() => apiKeys.value.filter((key) => selectedIds.value.includes(key.id)))
 
 const handleSelectionChange = (ids: Array<string | number>) => {
@@ -1605,6 +1623,16 @@ const loadPublicSettings = async () => {
 }
 
 const useKeyDocUrl = 'https://laientech.feishu.cn/wiki/PoHTwvqVLiKEbOkaXORc7IZknJc'
+
+const openKeyDetectModal = (key: ApiKey) => {
+  keyDetectTarget.value = key
+  showKeyDetectModal.value = true
+}
+
+const closeKeyDetectModal = () => {
+  showKeyDetectModal.value = false
+  keyDetectTarget.value = null
+}
 
 const handlePageChange = (page: number) => {
   selectedIds.value = []

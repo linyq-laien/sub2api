@@ -87,6 +87,8 @@ func RegisterUserRoutes(
 			keys.POST("", h.APIKey.Create)
 			keys.PUT("/:id", h.APIKey.Update)
 			keys.DELETE("/:id", h.APIKey.Delete)
+			keys.GET("/:id/detect/options", h.APIKey.GetKeyDetectOptions)
+			keys.POST("/:id/detect", h.APIKey.DetectKeyModel)
 		}
 
 		// 用户可用分组（非管理员接口）
