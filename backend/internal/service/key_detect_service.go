@@ -2,12 +2,9 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +16,7 @@ import (
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
 const (
@@ -30,7 +28,6 @@ const (
 	keyDetectMaxConcurrent    = 4
 	keyDetectPerSampleTimeout = 90 * time.Second
 	keyDetectRoundTimeout     = 4 * time.Minute
-	keyDetectModelsTimeout    = 15 * time.Second
 	keyDetectReferenceDataTTL = 24 * time.Hour
 	keyDetectMaxModelIDLen    = 200
 )
@@ -38,16 +35,18 @@ const (
 var (
 	ErrInvalidKeyDetectRequest = errors.New("invalid key detect request")
 	ErrKeyDetectBusy           = errors.New("too many model detections in progress, please retry shortly")
+	ErrNoAdminAPIKeyAvailable  = errors.New("no active API key found for an admin user; please create an active API key in API Keys first")
 )
 
-// KeyDetectOptions describes selectable models and default protocol for a key's detect run.
+// KeyDetectOptions describes selectable models, protocol and masked key metadata for one check.
 type KeyDetectOptions struct {
 	Models       []string `json:"models"`
 	DefaultModel string   `json:"default_model"`
 	DefaultAPI   string   `json:"default_api"`
 	Platform     string   `json:"platform"`
 	APIs         []string `json:"apis"`
-	Warning      string   `json:"warning,omitempty"`
+	APIKeyName   string   `json:"api_key_name,omitempty"`
+	APIKeyHint   string   `json:"api_key_hint,omitempty"`
 }
 
 // KeyDetectRequest is the client payload for one Dubias detection round.
@@ -57,9 +56,11 @@ type KeyDetectRequest struct {
 }
 
 // KeyDetectResponse wraps Dubias's canonical snake_case round result with run metadata.
+// It never contains the plaintext API key.
 type KeyDetectResponse struct {
 	Model       string              `json:"model"`
 	API         string              `json:"api"`
+	APIKeyName  string              `json:"api_key_name,omitempty"`
 	DurationMs  int64               `json:"duration_ms"`
 	BankBuiltAt string              `json:"bank_built_at"`
 	Result      *lmfpd.DetectResult `json:"result"`
@@ -71,13 +72,13 @@ type keyDetectRunner interface {
 }
 
 // KeyDetectService runs Dubias fingerprint detection against this gateway's own loopback
-// endpoints using an owned key's plaintext credential. Reference bank data is loaded via
-// the official Dubias Go SDK and cached on disk under DATA_DIR so the container's read-only
-// home directory is never touched.
+// endpoints. Credentials are resolved server-side from an admin user's active API key:
+// the current admin's active key first, falling back to the first admin's active key.
 type KeyDetectService struct {
 	baseURL    string
 	cachePath  string
-	httpClient *http.Client
+	apiKeyRepo APIKeyRepository
+	userRepo   UserRepository
 	sem        chan struct{}
 
 	runnerMu       sync.Mutex
@@ -87,7 +88,7 @@ type KeyDetectService struct {
 }
 
 // NewKeyDetectService creates a KeyDetectService wired by Wire.
-func NewKeyDetectService(cfg *config.Config) *KeyDetectService {
+func NewKeyDetectService(cfg *config.Config, apiKeyRepo APIKeyRepository, userRepo UserRepository) *KeyDetectService {
 	port := 8080
 	host := "127.0.0.1"
 	if cfg != nil {
@@ -108,14 +109,13 @@ func NewKeyDetectService(cfg *config.Config) *KeyDetectService {
 		dataDir = "./data"
 	}
 
-	s := &KeyDetectService{
+	return &KeyDetectService{
 		baseURL:    fmt.Sprintf("http://%s:%d", host, port),
 		cachePath:  filepath.Join(dataDir, "lmfpd", "data.bin"),
-		httpClient: newLoopbackHTTPClient(keyDetectModelsTimeout),
+		apiKeyRepo: apiKeyRepo,
+		userRepo:   userRepo,
 		sem:        make(chan struct{}, keyDetectMaxConcurrent),
 	}
-	s.loadRunner = s.loadDefaultRunner
-	return s
 }
 
 func (s *KeyDetectService) loadDefaultRunner(ctx context.Context) (keyDetectRunner, error) {
@@ -149,7 +149,68 @@ func (s *KeyDetectService) getRunner(ctx context.Context) (keyDetectRunner, erro
 	return runner, nil
 }
 
-// DefaultKeyDetectAPI picks Dubias's request protocol best suited to a group platform.
+// ResolveAdminAPIKey resolves an active API key belonging to an admin user, preferring
+// currentAdminUserID's own active key, then the first admin user's active key.
+func (s *KeyDetectService) ResolveAdminAPIKey(ctx context.Context, currentAdminUserID int64) (*APIKey, error) {
+	if s.apiKeyRepo == nil {
+		return nil, ErrNoAdminAPIKeyAvailable
+	}
+
+	seenUsers := make(map[int64]struct{})
+	tryUser := func(userID int64) (*APIKey, error) {
+		if userID <= 0 {
+			return nil, nil
+		}
+		if _, dup := seenUsers[userID]; dup {
+			return nil, nil
+		}
+		seenUsers[userID] = struct{}{}
+
+		keys, _, err := s.apiKeyRepo.ListByUserID(
+			ctx,
+			userID,
+			pagination.PaginationParams{Page: 1, PageSize: 50},
+			APIKeyListFilters{Status: StatusAPIKeyActive},
+		)
+		if err != nil {
+			return nil, err
+		}
+		for i := range keys {
+			candidate := &keys[i]
+			if candidate.Status == StatusAPIKeyActive && strings.TrimSpace(candidate.Key) != "" {
+				return candidate, nil
+			}
+		}
+		return nil, nil
+	}
+
+	if currentAdminUserID > 0 {
+		key, err := tryUser(currentAdminUserID)
+		if err != nil {
+			return nil, err
+		}
+		if key != nil {
+			return key, nil
+		}
+	}
+
+	if s.userRepo != nil {
+		firstAdmin, err := s.userRepo.GetFirstAdmin(ctx)
+		if err == nil && firstAdmin != nil {
+			key, keyErr := tryUser(firstAdmin.ID)
+			if keyErr != nil {
+				return nil, keyErr
+			}
+			if key != nil {
+				return key, nil
+			}
+		}
+	}
+
+	return nil, ErrNoAdminAPIKeyAvailable
+}
+
+// DefaultKeyDetectAPI picks Dubias's request protocol best suited to an account platform.
 func DefaultKeyDetectAPI(platform string) string {
 	switch platform {
 	case PlatformAnthropic:
@@ -185,127 +246,51 @@ func isNonTextModelForDetect(id string) bool {
 	return false
 }
 
-func (s *KeyDetectService) ListModels(ctx context.Context, key *APIKey) (*KeyDetectOptions, error) {
-	platform := ""
-	if key != nil && key.Group != nil {
-		platform = key.Group.Platform
+// BuildOptions assembles model/protocol options plus masked admin key metadata (never plaintext).
+func (s *KeyDetectService) BuildOptions(ctx context.Context, platform string, candidateModels []string, currentAdminUserID int64) (*KeyDetectOptions, error) {
+	key, err := s.ResolveAdminAPIKey(ctx, currentAdminUserID)
+	if err != nil {
+		return nil, err
 	}
-	opts := &KeyDetectOptions{
-		Models:     []string{},
-		DefaultAPI: DefaultKeyDetectAPI(platform),
-		Platform:   platform,
+
+	seen := make(map[string]struct{}, len(candidateModels))
+	models := make([]string, 0, len(candidateModels))
+	for _, raw := range candidateModels {
+		id := strings.TrimPrefix(strings.TrimSpace(raw), "models/")
+		if id == "" || isNonTextModelForDetect(id) {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		models = append(models, id)
+	}
+	sort.Strings(models)
+
+	defaultModel := ""
+	if len(models) > 0 {
+		defaultModel = models[0]
+	}
+
+	return &KeyDetectOptions{
+		Models:       models,
+		DefaultModel: defaultModel,
+		DefaultAPI:   DefaultKeyDetectAPI(platform),
+		Platform:     platform,
 		APIs: []string{
 			KeyDetectAPIChatCompletions,
 			KeyDetectAPIResponses,
 			KeyDetectAPIMessages,
 			KeyDetectAPIGemini,
 		},
-	}
-
-	seen := make(map[string]struct{})
-	add := func(id string) {
-		id = strings.TrimPrefix(strings.TrimSpace(id), "models/")
-		if id == "" || isNonTextModelForDetect(id) {
-			return
-		}
-		if _, ok := seen[id]; ok {
-			return
-		}
-		seen[id] = struct{}{}
-		opts.Models = append(opts.Models, id)
-	}
-
-	if key != nil && strings.TrimSpace(key.Key) != "" {
-		models, warning := s.fetchGatewayModels(ctx, key.Key)
-		for _, m := range models {
-			add(m)
-		}
-		opts.Warning = warning
-	}
-
-	if len(opts.Models) == 0 && key != nil && key.Group != nil && key.Group.ModelAllowlistEnabled() {
-		for _, m := range key.Group.ModelAllowlist.Models {
-			add(m)
-		}
-	}
-
-	sort.Strings(opts.Models)
-	if len(opts.Models) > 0 {
-		opts.DefaultModel = opts.Models[0]
-	}
-	return opts, nil
+		APIKeyName: key.Name,
+		APIKeyHint: MaskAuditCredential(key.Key),
+	}, nil
 }
 
-func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
-	transport := &http.Transport{}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		transport = base.Clone()
-	}
-	// Loopback self-calls must never be sent through an outbound HTTP proxy.
-	transport.Proxy = nil
-	return &http.Client{Timeout: timeout, Transport: transport}
-}
-
-func (s *KeyDetectService) fetchGatewayModels(ctx context.Context, apiKey string) ([]string, string) {
-	client := s.httpClient
-	if client == nil {
-		client = newLoopbackHTTPClient(keyDetectModelsTimeout)
-	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, keyDetectModelsTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, s.baseURL+"/v1/models", nil)
-	if err != nil {
-		return nil, err.Error()
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err.Error()
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err.Error()
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Sprintf("GET /v1/models returned HTTP %d", resp.StatusCode)
-	}
-
-	var payload struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Models []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, "invalid models response"
-	}
-
-	models := make([]string, 0, len(payload.Data)+len(payload.Models))
-	for _, item := range payload.Data {
-		if item.ID != "" {
-			models = append(models, item.ID)
-		}
-	}
-	for _, item := range payload.Models {
-		if item.ID != "" {
-			models = append(models, item.ID)
-		} else if item.Name != "" {
-			models = append(models, item.Name)
-		}
-	}
-	return models, ""
-}
-
-func (s *KeyDetectService) Detect(ctx context.Context, key *APIKey, req KeyDetectRequest) (*KeyDetectResponse, error) {
+// Detect resolves an admin API key server-side and runs one Dubias round on loopback gateway.
+func (s *KeyDetectService) Detect(ctx context.Context, currentAdminUserID int64, platform string, req KeyDetectRequest) (*KeyDetectResponse, error) {
 	model := strings.TrimSpace(req.Model)
 	if model == "" || len(model) > keyDetectMaxModelIDLen || strings.IndexFunc(model, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
@@ -315,17 +300,15 @@ func (s *KeyDetectService) Detect(ctx context.Context, key *APIKey, req KeyDetec
 
 	api := strings.TrimSpace(req.API)
 	if api == "" {
-		platform := ""
-		if key != nil && key.Group != nil {
-			platform = key.Group.Platform
-		}
 		api = DefaultKeyDetectAPI(platform)
 	}
 	if !isValidKeyDetectAPI(api) {
 		return nil, fmt.Errorf("%w: api must be chat_completions, responses, messages, or gemini", ErrInvalidKeyDetectRequest)
 	}
-	if key == nil || strings.TrimSpace(key.Key) == "" {
-		return nil, fmt.Errorf("%w: api key is unavailable", ErrInvalidKeyDetectRequest)
+
+	key, err := s.ResolveAdminAPIKey(ctx, currentAdminUserID)
+	if err != nil {
+		return nil, err
 	}
 
 	if s.sem != nil {
@@ -362,6 +345,7 @@ func (s *KeyDetectService) Detect(ctx context.Context, key *APIKey, req KeyDetec
 	return &KeyDetectResponse{
 		Model:       model,
 		API:         api,
+		APIKeyName:  key.Name,
 		DurationMs:  time.Since(start).Milliseconds(),
 		BankBuiltAt: runner.BuiltAt(),
 		Result:      result,

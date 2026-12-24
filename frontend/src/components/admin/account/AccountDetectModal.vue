@@ -1,7 +1,7 @@
 <template>
   <BaseDialog
     :show="show"
-    :title="t('keys.detectModal.title')"
+    :title="t('admin.accounts.detectModal.title')"
     width="wide"
     :close-on-escape="!running"
     :show-close-button="!running"
@@ -9,62 +9,68 @@
   >
     <div class="space-y-5">
       <div class="flex flex-wrap items-center gap-2 text-sm">
-        <span class="text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.keyLabel') }}:</span>
-        <span class="font-medium text-gray-900 dark:text-white">{{ apiKey?.name }}</span>
+        <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.accountLabel') }}:</span>
+        <span class="font-medium text-gray-900 dark:text-white">{{ account?.name }}</span>
         <span
-          v-if="apiKey?.group?.name"
+          v-if="account?.platform"
           class="rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
         >
-          {{ apiKey.group.name }}
+          {{ account.platform }}
         </span>
       </div>
-      <p class="-mt-3 text-xs text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.subtitle') }}</p>
+      <p class="-mt-3 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.subtitle') }}</p>
+
+      <div
+        v-if="options && (options.api_key_name || options.api_key_hint)"
+        class="flex flex-wrap items-center gap-2 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:bg-dark-800 dark:text-gray-200"
+        data-test="credential-info"
+      >
+        <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.credentialLabel') }}:</span>
+        <span class="font-medium">{{ options.api_key_name || '-' }}</span>
+        <span v-if="options.api_key_hint" class="font-mono text-gray-500 dark:text-gray-400">{{ options.api_key_hint }}</span>
+      </div>
 
       <fieldset :disabled="running || loadingOptions" class="space-y-4">
         <div class="space-y-1.5">
-          <label for="key-detect-model-input" class="block text-sm font-medium text-gray-700 dark:text-gray-200">
-            {{ t('keys.detectModal.modelLabel') }}
+          <label for="account-detect-model-input" class="block text-sm font-medium text-gray-700 dark:text-gray-200">
+            {{ t('admin.accounts.detectModal.modelLabel') }}
           </label>
           <input
-            id="key-detect-model-input"
+            id="account-detect-model-input"
             v-model="model"
             type="text"
-            list="key-detect-model-options"
-            :placeholder="t('keys.detectModal.modelPlaceholder')"
+            list="account-detect-model-options"
+            :placeholder="t('admin.accounts.detectModal.modelPlaceholder')"
             class="input font-mono text-sm"
             data-test="model-input"
           />
-          <datalist id="key-detect-model-options">
+          <datalist id="account-detect-model-options">
             <option v-for="m in options?.models || []" :key="m" :value="m" />
           </datalist>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.modelHint') }}</p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.modelHint') }}</p>
         </div>
 
         <div class="space-y-1.5">
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-200">
-            {{ t('keys.detectModal.apiLabel') }}
+            {{ t('admin.accounts.detectModal.apiLabel') }}
           </label>
           <Select
             v-model="api"
             :options="apiOptions"
             :disabled="running || loadingOptions"
-            :aria-label="t('keys.detectModal.apiLabel')"
+            :aria-label="t('admin.accounts.detectModal.apiLabel')"
             data-test="api-select"
           />
         </div>
       </fieldset>
 
       <div class="rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
-        <p>{{ t('keys.detectModal.costNotice') }}</p>
-        <p class="mt-1">{{ t('keys.detectModal.disclaimer') }}</p>
+        <p>{{ t('admin.accounts.detectModal.costNotice') }}</p>
+        <p class="mt-1">{{ t('admin.accounts.detectModal.disclaimer') }}</p>
       </div>
 
-      <p v-if="options?.warning" class="text-xs text-amber-600 dark:text-amber-400">
-        {{ t('keys.detectModal.loadOptionsFailed') }} ({{ options.warning }})
-      </p>
-
-      <p v-if="loadError" role="alert" class="text-sm text-red-600 dark:text-red-400">
-        {{ t('keys.detectModal.loadOptionsFailed') }} ({{ loadError }})
+      <p v-if="loadError" role="alert" class="text-sm text-red-600 dark:text-red-400" data-test="load-error">
+        {{ t('admin.accounts.detectModal.loadOptionsFailed') }}: {{ loadError }}
       </p>
 
       <p v-if="infoMessage" class="text-sm text-gray-600 dark:text-gray-300">{{ infoMessage }}</p>
@@ -75,8 +81,8 @@
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
         </svg>
         <span class="text-sm text-primary-800 dark:text-primary-200">
-          <strong class="mr-2">{{ t('keys.detectModal.running') }}</strong>
-          {{ t('keys.detectModal.elapsed', { seconds: elapsedSeconds }) }}
+          <strong class="mr-2">{{ t('admin.accounts.detectModal.running') }}</strong>
+          {{ t('admin.accounts.detectModal.elapsed', { seconds: elapsedSeconds }) }}
         </span>
       </div>
 
@@ -107,17 +113,17 @@
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div class="rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.requestedModelLabel') }}</p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.requestedModelLabel') }}</p>
             <p class="mt-1 break-all font-mono text-sm font-medium text-gray-900 dark:text-white">{{ result.model }}</p>
           </div>
           <div class="rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.predictedLabel') }}</p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.predictedLabel') }}</p>
             <p class="mt-1 break-all font-mono text-sm font-medium text-gray-900 dark:text-white">
               {{ analysis?.prediction_name || analysis?.prediction || '-' }}
             </p>
           </div>
           <div class="rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.responseModelLabel') }}</p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.responseModelLabel') }}</p>
             <p class="mt-1 break-all font-mono text-sm font-medium text-gray-900 dark:text-white" data-test="response-models">
               {{ responseModelsText }}
             </p>
@@ -125,26 +131,26 @@
         </div>
 
         <div v-if="topCandidates.length === 0" class="rounded-lg border border-gray-200 p-3 text-sm text-gray-700 dark:border-dark-600 dark:text-gray-300" data-test="no-ranking">
-          <p class="font-medium">{{ t('keys.detectModal.noResultTitle') }}</p>
+          <p class="font-medium">{{ t('admin.accounts.detectModal.noResultTitle') }}</p>
           <p v-if="result.result.error" class="mt-1 text-red-600 dark:text-red-400">{{ result.result.error }}</p>
         </div>
 
         <div v-if="topCandidates.length > 0" class="space-y-2" data-test="candidates-table">
           <h4 class="text-sm font-semibold text-gray-800 dark:text-gray-100">
-            {{ t('keys.detectModal.topCandidatesTitle', { count: topCandidates.length }) }}
+            {{ t('admin.accounts.detectModal.topCandidatesTitle', { count: topCandidates.length }) }}
           </h4>
           <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-dark-600">
             <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-700">
               <thead class="bg-gray-50 dark:bg-dark-800">
                 <tr>
-                  <th class="px-3 py-2 text-left font-medium text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.colModel') }}</th>
-                  <th class="px-3 py-2 text-left font-medium text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.colFamily') }}</th>
-                  <th class="px-3 py-2 text-right font-medium text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.colProbability') }}</th>
-                  <th class="px-3 py-2 text-right font-medium text-gray-500 dark:text-gray-400">{{ t('keys.detectModal.colScore') }}</th>
+                  <th class="px-3 py-2 text-left font-medium text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.colModel') }}</th>
+                  <th class="px-3 py-2 text-left font-medium text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.colFamily') }}</th>
+                  <th class="px-3 py-2 text-right font-medium text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.colProbability') }}</th>
+                  <th class="px-3 py-2 text-right font-medium text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.colScore') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-                <tr v-for="candidate in topCandidates" :key="candidate.model" :class="sameModelId(candidate.model, result.model) && 'bg-green-50/60 dark:bg-green-900/10'">
+                <tr v-for="candidate in topCandidates" :key="candidate.model" :class="sameModelId(result.model, candidate.model) && 'bg-green-50/60 dark:bg-green-900/10'">
                   <td class="px-3 py-2">
                     <div class="font-medium text-gray-900 dark:text-white">{{ candidate.display_name || candidate.model }}</div>
                     <div class="font-mono text-xs text-gray-500 dark:text-gray-400">{{ candidate.model }}</div>
@@ -161,7 +167,7 @@
         </div>
 
         <div class="space-y-2" data-test="samples-panel">
-          <h4 class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ t('keys.detectModal.samplesTitle') }}</h4>
+          <h4 class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ t('admin.accounts.detectModal.samplesTitle') }}</h4>
           <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div
               v-for="(sample, index) in result.result.samples"
@@ -169,24 +175,24 @@
               class="rounded-lg border border-gray-200 p-3 text-xs dark:border-dark-600"
             >
               <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-gray-700 dark:text-gray-200">{{ t('keys.detectModal.sampleN', { index: index + 1 }) }}</span>
+                <span class="font-medium text-gray-700 dark:text-gray-200">{{ t('admin.accounts.detectModal.sampleN', { index: index + 1 }) }}</span>
                 <span :class="['rounded-full px-2 py-0.5 text-[11px] font-medium', sampleBadgeClass(sample.state)]">
                   {{ sampleStateLabel(sample.state) }}
                 </span>
               </div>
               <dl class="mt-2 space-y-1 text-gray-600 dark:text-gray-300">
                 <div class="flex justify-between gap-2">
-                  <dt>{{ t('keys.detectModal.validNumbers') }}</dt>
+                  <dt>{{ t('admin.accounts.detectModal.validNumbers') }}</dt>
                   <dd class="font-mono">{{ sample.count }} / {{ sample.expected_count }}</dd>
                 </div>
                 <div class="flex justify-between gap-2">
-                  <dt>{{ t('keys.detectModal.firstByte') }}</dt>
+                  <dt>{{ t('admin.accounts.detectModal.firstByte') }}</dt>
                   <dd class="font-mono">{{ sample.first_byte_ms != null ? `${sample.first_byte_ms} ms` : '-' }}</dd>
                 </div>
               </dl>
               <p v-if="sample.error" class="mt-2 break-words text-red-600 dark:text-red-400">{{ sample.error }}</p>
               <details v-if="sample.text" class="mt-2">
-                <summary class="cursor-pointer text-gray-500 hover:text-gray-700 dark:text-gray-400">{{ t('keys.detectModal.viewRawNumbers') }}</summary>
+                <summary class="cursor-pointer text-gray-500 hover:text-gray-700 dark:text-gray-400">{{ t('admin.accounts.detectModal.viewRawNumbers') }}</summary>
                 <p class="mt-1 break-all font-mono text-[11px] text-gray-500 dark:text-gray-400">{{ sample.text }}</p>
               </details>
             </div>
@@ -194,9 +200,10 @@
         </div>
 
         <p class="text-xs text-gray-500 dark:text-gray-400">
-          {{ t('keys.detectModal.metaDuration') }}: {{ (result.duration_ms / 1000).toFixed(1) }}{{ t('keys.detectModal.secondsUnit') }}
-          · {{ t('keys.detectModal.metaUsedOutputs') }}: {{ analysis ? `${analysis.used_outputs}/3` : '-' }}
-          · {{ t('keys.detectModal.metaBankBuiltAt') }}: {{ result.bank_built_at || '-' }}
+          {{ t('admin.accounts.detectModal.metaDuration') }}: {{ (result.duration_ms / 1000).toFixed(1) }}{{ t('admin.accounts.detectModal.secondsUnit') }}
+          · {{ t('admin.accounts.detectModal.metaUsedOutputs') }}: {{ analysis ? `${analysis.used_outputs}/3` : '-' }}
+          · {{ t('admin.accounts.detectModal.metaBankBuiltAt') }}: {{ result.bank_built_at || '-' }}
+          <span v-if="result.api_key_name"> · {{ result.api_key_name }}</span>
         </p>
       </div>
     </div>
@@ -209,7 +216,7 @@
         data-test="cancel-button"
         @click="cancelRun"
       >
-        {{ t('keys.detectModal.cancelRun') }}
+        {{ t('admin.accounts.detectModal.cancelRun') }}
       </button>
       <template v-else>
         <button type="button" class="btn btn-secondary" data-test="close-button" @click="handleClose">
@@ -222,7 +229,7 @@
           data-test="start-button"
           @click="startDetect"
         >
-          {{ result ? t('keys.detectModal.rerun') : t('keys.detectModal.start') }}
+          {{ result ? t('admin.accounts.detectModal.rerun') : t('admin.accounts.detectModal.start') }}
         </button>
       </template>
     </template>
@@ -232,15 +239,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { keysAPI } from '@/api'
-import type { KeyDetectApi, KeyDetectOptions, KeyDetectResponse } from '@/api/keys'
-import type { ApiKey } from '@/types'
+import { accountsAPI } from '@/api/admin/accounts'
+import type { AccountDetectApi, AccountDetectOptions, AccountDetectResponse } from '@/api/admin/accounts'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 
 const props = defineProps<{
   show: boolean
-  apiKey: ApiKey | null
+  account: { id: number; name: string; platform: string } | null
 }>()
 const emit = defineEmits<{
   close: []
@@ -248,15 +254,15 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const options = ref<KeyDetectOptions | null>(null)
+const options = ref<AccountDetectOptions | null>(null)
 const loadingOptions = ref(false)
 const loadError = ref('')
 const model = ref('')
-const api = ref<KeyDetectApi>('chat_completions')
+const api = ref<AccountDetectApi>('chat_completions')
 const running = ref(false)
 const runError = ref('')
 const infoMessage = ref('')
-const result = ref<KeyDetectResponse | null>(null)
+const result = ref<AccountDetectResponse | null>(null)
 const elapsedSeconds = ref(0)
 
 let optionsController: AbortController | null = null
@@ -264,10 +270,10 @@ let runController: AbortController | null = null
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
 
 const apiOptions = computed(() => [
-  { value: 'chat_completions', label: t('keys.detectModal.apiChatCompletions') },
-  { value: 'responses', label: t('keys.detectModal.apiResponses') },
-  { value: 'messages', label: t('keys.detectModal.apiMessages') },
-  { value: 'gemini', label: t('keys.detectModal.apiGemini') }
+  { value: 'chat_completions', label: t('admin.accounts.detectModal.apiChatCompletions') },
+  { value: 'responses', label: t('admin.accounts.detectModal.apiResponses') },
+  { value: 'messages', label: t('admin.accounts.detectModal.apiMessages') },
+  { value: 'gemini', label: t('admin.accounts.detectModal.apiGemini') }
 ])
 
 const analysis = computed(() => result.value?.result.analysis ?? null)
@@ -315,10 +321,10 @@ const verdict = computed(() => {
   if (!result.value || !analysis.value) return null
   const a = analysis.value
   if (a.decision === 'not_model') {
-    return { kind: 'not_model', title: t('keys.detectModal.decisionNotModel'), description: a.evidence?.reason || '' }
+    return { kind: 'not_model', title: t('admin.accounts.detectModal.decisionNotModel'), description: a.evidence?.reason || '' }
   }
   if (a.decision === 'unscorable' || a.results.length === 0) {
-    return { kind: 'unscorable', title: t('keys.detectModal.unscorableTitle'), description: a.evidence?.reason || '' }
+    return { kind: 'unscorable', title: t('admin.accounts.detectModal.unscorableTitle'), description: a.evidence?.reason || '' }
   }
 
   const requested = result.value.model
@@ -326,8 +332,8 @@ const verdict = computed(() => {
   if (topMatch) {
     return {
       kind: 'match',
-      title: t('keys.detectModal.matchTitle'),
-      description: t('keys.detectModal.matchDesc')
+      title: t('admin.accounts.detectModal.matchTitle'),
+      description: t('admin.accounts.detectModal.matchDesc')
     }
   }
 
@@ -338,15 +344,15 @@ const verdict = computed(() => {
   if (sameFamily) {
     return {
       kind: 'family_match',
-      title: t('keys.detectModal.familyMatchTitle'),
-      description: t('keys.detectModal.familyMatchDesc')
+      title: t('admin.accounts.detectModal.familyMatchTitle'),
+      description: t('admin.accounts.detectModal.familyMatchDesc')
     }
   }
 
   return {
     kind: 'mismatch',
-    title: t('keys.detectModal.mismatchTitle'),
-    description: t('keys.detectModal.mismatchDesc')
+    title: t('admin.accounts.detectModal.mismatchTitle'),
+    description: t('admin.accounts.detectModal.mismatchDesc')
   }
 })
 
@@ -354,21 +360,21 @@ const formatPercent = (value: number) => `${(value * 100).toFixed(1)}%`
 
 const decisionLabel = (decision: string) => {
   switch (decision) {
-    case 'scored': return t('keys.detectModal.decisionScored')
-    case 'partial': return t('keys.detectModal.decisionPartial')
-    case 'not_model': return t('keys.detectModal.decisionNotModel')
-    case 'unscorable': return t('keys.detectModal.decisionUnscorable')
+    case 'scored': return t('admin.accounts.detectModal.decisionScored')
+    case 'partial': return t('admin.accounts.detectModal.decisionPartial')
+    case 'not_model': return t('admin.accounts.detectModal.decisionNotModel')
+    case 'unscorable': return t('admin.accounts.detectModal.decisionUnscorable')
     default: return decision
   }
 }
 
 const sampleStateLabel = (state: string) => {
   switch (state) {
-    case 'complete': return t('keys.detectModal.sampleStateComplete')
-    case 'truncated': return t('keys.detectModal.sampleStateTruncated')
-    case 'failed': return t('keys.detectModal.sampleStateFailed')
-    case 'cancelled': return t('keys.detectModal.sampleStateCancelled')
-    default: return t('keys.detectModal.sampleStateOther')
+    case 'complete': return t('admin.accounts.detectModal.sampleStateComplete')
+    case 'truncated': return t('admin.accounts.detectModal.sampleStateTruncated')
+    case 'failed': return t('admin.accounts.detectModal.sampleStateFailed')
+    case 'cancelled': return t('admin.accounts.detectModal.sampleStateCancelled')
+    default: return t('admin.accounts.detectModal.sampleStateOther')
   }
 }
 
@@ -408,21 +414,21 @@ const resetState = () => {
   elapsedSeconds.value = 0
 }
 
-const loadOptions = async (keyId: number) => {
+const loadOptions = async (accountId: number) => {
   loadingOptions.value = true
   loadError.value = ''
   const controller = new AbortController()
   optionsController = controller
   try {
-    const loaded = await keysAPI.getDetectOptions(keyId, { signal: controller.signal })
+    const loaded = await accountsAPI.getDetectOptions(accountId, { signal: controller.signal })
     if (controller.signal.aborted || !props.show) return
     options.value = loaded
     model.value = loaded.default_model || loaded.models[0] || ''
     const allowedApis = ['chat_completions', 'responses', 'messages', 'gemini']
-    api.value = (allowedApis.includes(loaded.default_api) ? loaded.default_api : 'chat_completions') as KeyDetectApi
+    api.value = (allowedApis.includes(loaded.default_api) ? loaded.default_api : 'chat_completions') as AccountDetectApi
   } catch (err: any) {
     if (controller.signal.aborted || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') return
-    loadError.value = err?.message || String(err)
+    loadError.value = err?.response?.data?.message || err?.message || String(err)
   } finally {
     if (optionsController === controller) {
       loadingOptions.value = false
@@ -432,18 +438,18 @@ const loadOptions = async (keyId: number) => {
 }
 
 watch(
-  () => [props.show, props.apiKey?.id] as const,
-  ([show, keyId]) => {
+  () => [props.show, props.account?.id] as const,
+  ([show, accountId]) => {
     resetState()
-    if (show && keyId != null) {
-      void loadOptions(keyId)
+    if (show && accountId != null) {
+      void loadOptions(accountId)
     }
   },
   { immediate: true }
 )
 
 const startDetect = async () => {
-  if (!props.apiKey || running.value || !model.value.trim()) return
+  if (!props.account || running.value || !model.value.trim()) return
 
   abortRun()
   runError.value = ''
@@ -461,8 +467,8 @@ const startDetect = async () => {
   runController = controller
 
   try {
-    const response = await keysAPI.detect(
-      props.apiKey.id,
+    const response = await accountsAPI.detectModel(
+      props.account.id,
       { model: model.value.trim(), api: api.value },
       { signal: controller.signal }
     )
@@ -482,7 +488,7 @@ const startDetect = async () => {
 
 const cancelRun = () => {
   abortRun()
-  infoMessage.value = t('keys.detectModal.cancelled')
+  infoMessage.value = t('admin.accounts.detectModal.cancelled')
 }
 
 const handleClose = () => {

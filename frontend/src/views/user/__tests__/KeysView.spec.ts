@@ -57,7 +57,6 @@ const messages: Record<string, string> = {
   'keys.status.quota_exhausted': 'Quota exhausted',
   'keys.usage': 'Usage',
   'keys.useKey': 'Use Key',
-  'keys.detect': 'Model Check',
 }
 
 vi.mock('@/api', () => ({
@@ -243,11 +242,6 @@ const mountView = async () => {
         Select: SelectStub,
         SearchInput: SearchInputStub,
         Icon: IconStub,
-        KeyDetectModal: {
-          name: 'KeyDetectModal',
-          props: ['show', 'apiKey'],
-          template: '<div data-test="key-detect-modal-stub" />',
-        },
         BulkEditKeysModal: true,
         EndpointPopover: true,
         GroupBadge: true,
@@ -304,21 +298,6 @@ describe('user KeysView column settings', () => {
     getAvailableGroups.mockResolvedValue([])
     getUserGroupRates.mockResolvedValue({})
     isCurrentStep.mockReturnValue(false)
-  })
-
-  it('opens the model check modal for the clicked API key row', async () => {
-    const wrapper = await mountView()
-    try {
-      const detectButton = wrapper.findAll('button').find((b) => b.text().includes('Model Check'))
-      expect(detectButton).toBeDefined()
-      await detectButton!.trigger('click')
-
-      const modal = wrapper.findComponent({ name: 'KeyDetectModal' })
-      expect(modal.props('show')).toBe(true)
-      expect((modal.props('apiKey') as ApiKey).id).toBe(1)
-    } finally {
-      wrapper.unmount()
-    }
   })
 
   it('opens the Feishu doc directly from Use Key without rendering UseKeyModal', async () => {

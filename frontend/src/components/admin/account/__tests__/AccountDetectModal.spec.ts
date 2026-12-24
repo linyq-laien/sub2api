@@ -2,19 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
-import type { ApiKey } from '@/types'
-import type { KeyDetectResponse } from '@/api/keys'
-import KeyDetectModal from '../KeyDetectModal.vue'
+import type { AccountDetectResponse } from '@/api/admin/accounts'
+import AccountDetectModal from '../AccountDetectModal.vue'
 
-const { getDetectOptions, detect } = vi.hoisted(() => ({
+const { getDetectOptions, detectModel } = vi.hoisted(() => ({
   getDetectOptions: vi.fn(),
-  detect: vi.fn(),
+  detectModel: vi.fn(),
 }))
 
-vi.mock('@/api', () => ({
-  keysAPI: {
+vi.mock('@/api/admin/accounts', () => ({
+  accountsAPI: {
     getDetectOptions,
-    detect,
+    detectModel,
   },
 }))
 
@@ -25,16 +24,11 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-const createApiKey = (): ApiKey =>
-  ({
-    id: 42,
-    name: 'my-test-key',
-    key: 'sk-secret',
-    user_id: 1,
-    group_id: 3,
-    status: 'active',
-    group: { id: 3, name: 'OpenAI group', platform: 'openai' },
-  }) as unknown as ApiKey
+const createAccount = () => ({
+  id: 42,
+  name: 'target-account',
+  platform: 'openai',
+})
 
 const makeResponse = (
   overrides: Partial<{
@@ -43,21 +37,21 @@ const makeResponse = (
     predictionName: string
     familyPrediction: string
     decision: string
-    candidateFamily: string
   }> = {}
-): KeyDetectResponse => {
+): AccountDetectResponse => {
   const prediction = overrides.prediction ?? 'gpt-5'
   return {
     model: overrides.model ?? 'gpt-5',
     api: 'responses',
+    api_key_name: 'admin-active-key',
     duration_ms: 15200,
     bank_built_at: '2026-12-20T00:00:00Z',
     result: {
       challenges: [],
       samples: [
-        { state: 'complete', text: '1 2 3', raw_text: '1 2 3', count: 300, expected_count: 300, first_byte_ms: 900, response_model: 'gpt-5-upstream', response_id: 'r1', error: null },
-        { state: 'complete', text: '4 5 6', raw_text: '4 5 6', count: 305, expected_count: 305, first_byte_ms: 880, response_model: 'gpt-5-upstream', response_id: 'r2', error: null },
-        { state: 'complete', text: '7 8 9', raw_text: '7 8 9', count: 310, expected_count: 310, first_byte_ms: 910, response_model: 'gpt-5-upstream', response_id: 'r3', error: null },
+        { state: 'complete', text: '1 2 3', raw_text: '1 2 3', count: 300, expected_count: 300, first_byte_ms: 900, response_model: 'gpt-5', response_id: 'r1', error: null },
+        { state: 'complete', text: '4 5 6', raw_text: '4 5 6', count: 305, expected_count: 305, first_byte_ms: 880, response_model: 'gpt-5', response_id: 'r2', error: null },
+        { state: 'complete', text: '7 8 9', raw_text: '7 8 9', count: 310, expected_count: 310, first_byte_ms: 910, response_model: 'gpt-5', response_id: 'r3', error: null },
       ],
       error: null,
       analysis:
@@ -100,8 +94,8 @@ const makeResponse = (
 }
 
 const mountModal = async () => {
-  const wrapper = mount(KeyDetectModal, {
-    props: { show: true, apiKey: createApiKey() },
+  const wrapper = mount(AccountDetectModal, {
+    props: { show: true, account: createAccount() },
     global: {
       stubs: {
         BaseDialog: {
@@ -121,49 +115,52 @@ const mountModal = async () => {
   return wrapper
 }
 
-describe('KeyDetectModal', () => {
+describe('AccountDetectModal', () => {
   beforeEach(() => {
     getDetectOptions.mockReset()
-    detect.mockReset()
+    detectModel.mockReset()
     getDetectOptions.mockResolvedValue({
       models: ['gpt-5', 'gpt-5-mini'],
       default_model: 'gpt-5',
       default_api: 'responses',
       platform: 'openai',
       apis: ['chat_completions', 'responses', 'messages', 'gemini'],
+      api_key_name: 'admin-active-key',
+      api_key_hint: 'sk-123****abcd',
     })
   })
 
-  it('loads model options on open and prefills default model and protocol', async () => {
+  it('loads account options and shows masked admin credential without plaintext key', async () => {
     const wrapper = await mountModal()
     expect(getDetectOptions).toHaveBeenCalledWith(42, { signal: expect.any(AbortSignal) })
     expect((wrapper.get('[data-test="model-input"]').element as HTMLInputElement).value).toBe('gpt-5')
-    expect(wrapper.get('select').element).toBeDefined()
-    expect(wrapper.find('[data-test="start-button"]').exists()).toBe(true)
+    const cred = wrapper.get('[data-test="credential-info"]').text()
+    expect(cred).toContain('admin-active-key')
+    expect(cred).toContain('sk-123****abcd')
+    expect(wrapper.text()).toContain('target-account')
     wrapper.unmount()
   })
 
-  it('runs detection and renders match verdict, candidates and samples', async () => {
-    detect.mockResolvedValue(makeResponse())
+  it('sends only model and api in detect request and renders match verdict', async () => {
+    detectModel.mockResolvedValue(makeResponse())
     const wrapper = await mountModal()
 
     await wrapper.get('[data-test="start-button"]').trigger('click')
     await flushPromises()
 
-    expect(detect).toHaveBeenCalledWith(
+    expect(detectModel).toHaveBeenCalledWith(
       42,
       { model: 'gpt-5', api: 'responses' },
       { signal: expect.any(AbortSignal) }
     )
-    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('keys.detectModal.matchTitle')
-    expect(wrapper.get('[data-test="response-models"]').text()).toContain('gpt-5-upstream')
+    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('admin.accounts.detectModal.matchTitle')
+    expect(wrapper.get('[data-test="response-models"]').text()).toContain('gpt-5')
     expect(wrapper.find('[data-test="candidates-table"] tbody').findAll('tr')).toHaveLength(2)
-    expect(wrapper.get('[data-test="samples-panel"]').text()).toContain('300 / 300')
     wrapper.unmount()
   })
 
   it('treats slash-separated variant cluster labels covering the target model as a match', async () => {
-    detect.mockResolvedValue(
+    detectModel.mockResolvedValue(
       makeResponse({ model: 'gpt-6.1-sol', prediction: 'gpt-6-astra', predictionName: 'gpt-6-astra/6.1-sol' })
     )
     const wrapper = await mountModal()
@@ -172,12 +169,12 @@ describe('KeyDetectModal', () => {
     await wrapper.get('[data-test="start-button"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('keys.detectModal.matchTitle')
+    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('admin.accounts.detectModal.matchTitle')
     wrapper.unmount()
   })
 
   it('flags mismatch when top candidate family and model differ from target', async () => {
-    detect.mockResolvedValue(
+    detectModel.mockResolvedValue(
       makeResponse({ prediction: 'claude-sonnet-4-5', predictionName: 'Claude Sonnet 4.5', familyPrediction: 'claude' })
     )
     const wrapper = await mountModal()
@@ -185,29 +182,21 @@ describe('KeyDetectModal', () => {
     await wrapper.get('[data-test="start-button"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('keys.detectModal.mismatchTitle')
+    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('admin.accounts.detectModal.mismatchTitle')
     wrapper.unmount()
   })
 
-  it('renders upstream failure details when round is not scored', async () => {
-    const failed = makeResponse({ decision: 'unscorable' })
-    failed.result.error = 'No valid samples. This round cannot be scored.'
-    failed.result.samples[0].state = 'failed'
-    failed.result.samples[0].error = 'HTTP 403: model not allowed'
-    detect.mockResolvedValue(failed)
+  it('renders load error message when options fail (e.g. no admin key)', async () => {
+    getDetectOptions.mockRejectedValue({ response: { data: { message: 'no active API key found for an admin user' } } })
     const wrapper = await mountModal()
 
-    await wrapper.get('[data-test="start-button"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-test="no-ranking"]').text()).toContain('No valid samples')
-    expect(wrapper.get('[data-test="samples-panel"]').text()).toContain('HTTP 403: model not allowed')
+    expect(wrapper.get('[data-test="load-error"]').text()).toContain('no active API key found for an admin user')
     wrapper.unmount()
   })
 
   it('aborts in-flight detection when cancel button is clicked', async () => {
     let capturedSignal: AbortSignal | undefined
-    detect.mockImplementation((_id, _payload, opts: { signal: AbortSignal }) => {
+    detectModel.mockImplementation((_id, _payload, opts: { signal: AbortSignal }) => {
       capturedSignal = opts.signal
       return Promise.resolve({
         then: (_resolve: (value: never) => void, reject: (reason: unknown) => void) => {
@@ -226,7 +215,7 @@ describe('KeyDetectModal', () => {
 
     expect(capturedSignal?.aborted).toBe(true)
     expect(wrapper.find('[data-test="running-panel"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('keys.detectModal.cancelled')
+    expect(wrapper.text()).toContain('admin.accounts.detectModal.cancelled')
     wrapper.unmount()
   })
 })

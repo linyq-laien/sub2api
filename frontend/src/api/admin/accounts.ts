@@ -598,6 +598,104 @@ export async function setSchedulable(id: number, schedulable: boolean): Promise<
   return data
 }
 
+export type AccountDetectApi = 'chat_completions' | 'responses' | 'messages' | 'gemini'
+
+export interface AccountDetectOptions {
+  models: string[]
+  default_model: string
+  default_api: string
+  platform: string
+  apis: string[]
+  api_key_name?: string
+  api_key_hint?: string
+}
+
+export interface AccountDetectCandidate {
+  model: string
+  display_name: string
+  family: string
+  family_name: string
+  score: number
+  probability: number | null
+}
+
+export interface AccountDetectAnalysis {
+  decision: string
+  prediction: string
+  prediction_name: string
+  family_prediction: string
+  family_prediction_name: string
+  results: AccountDetectCandidate[]
+  ranking_score: number | null
+  probability: number | null
+  probability_status: string
+  probability_scope: string | null
+  used_outputs: number
+  diagnostics: Array<{
+    index: number
+    parsed_numbers: number
+    minimum_numbers: number
+    accepted: boolean
+    raw_out_of_range_count: number
+  }>
+  evidence: {
+    insufficient: boolean
+    label: string
+    reason: string
+    threshold: number | null
+    method: string
+  }
+}
+
+export interface AccountDetectSample {
+  state: string
+  text: string
+  raw_text: string
+  count: number
+  expected_count: number
+  first_byte_ms: number | null
+  response_model: string | null
+  response_id: string | null
+  error: string | null
+}
+
+export interface AccountDetectResponse {
+  model: string
+  api: string
+  api_key_name?: string
+  duration_ms: number
+  bank_built_at: string
+  result: {
+    challenges: Array<{ id: string; expected_count: number; prompt: string }>
+    samples: AccountDetectSample[]
+    analysis: AccountDetectAnalysis | null
+    error: string | null
+  }
+}
+
+export async function getDetectOptions(
+  id: number,
+  options?: { signal?: AbortSignal }
+): Promise<AccountDetectOptions> {
+  const { data } = await apiClient.get<AccountDetectOptions>(`/admin/accounts/${id}/detect/options`, {
+    signal: options?.signal
+  })
+  return data
+}
+
+export async function detectModel(
+  id: number,
+  payload: { model: string; api: string },
+  options?: { signal?: AbortSignal }
+): Promise<AccountDetectResponse> {
+  const { data } = await apiClient.post<AccountDetectResponse>(
+    `/admin/accounts/${id}/detect`,
+    payload,
+    { timeout: 360000, signal: options?.signal }
+  )
+  return data
+}
+
 /**
  * Get available models for an account
  * @param id - Account ID
@@ -1181,6 +1279,8 @@ export const accountsAPI = {
   resetTempUnschedulable,
   setSchedulable,
   getAvailableModels,
+  getDetectOptions,
+  detectModel,
   syncUpstreamModels,
   syncUpstreamModelsPreview,
   generateAuthUrl,

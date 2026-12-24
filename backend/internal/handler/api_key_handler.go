@@ -20,15 +20,13 @@ import (
 
 // APIKeyHandler handles API key-related requests
 type APIKeyHandler struct {
-	apiKeyService    *service.APIKeyService
-	keyDetectService *service.KeyDetectService
+	apiKeyService *service.APIKeyService
 }
 
 // NewAPIKeyHandler creates a new APIKeyHandler
-func NewAPIKeyHandler(apiKeyService *service.APIKeyService, keyDetectService *service.KeyDetectService) *APIKeyHandler {
+func NewAPIKeyHandler(apiKeyService *service.APIKeyService) *APIKeyHandler {
 	return &APIKeyHandler{
-		apiKeyService:    apiKeyService,
-		keyDetectService: keyDetectService,
+		apiKeyService: apiKeyService,
 	}
 }
 

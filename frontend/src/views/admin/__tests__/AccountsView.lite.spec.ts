@@ -102,6 +102,12 @@ const AccountTestModalStub = defineComponent({
   template: '<div data-test="test-account">{{ show ? account?.name : "" }}</div>'
 })
 
+const AccountDetectModalStub = defineComponent({
+  name: 'AccountDetectModal',
+  props: { show: Boolean, account: { type: Object, default: null } },
+  template: '<div data-test="detect-account">{{ show ? account?.name : "" }}</div>'
+})
+
 const AccountStatsModalStub = defineComponent({
   props: { show: Boolean, account: { type: Object, default: null } },
   template: '<div data-test="stats-account">{{ show ? account?.name : "" }}</div>'
@@ -124,6 +130,7 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
         ImportDataModal: true,
         ReAuthAccountModal: true,
         AccountTestModal: AccountTestModalStub,
+        AccountDetectModal: AccountDetectModalStub,
         AccountStatsModal: AccountStatsModalStub,
         ScheduledTestsPanel: true,
         SyncFromCrsModal: true,
@@ -526,6 +533,19 @@ describe('admin AccountsView lite account list', () => {
     expect(showError).toHaveBeenCalledWith('detail failed')
     expect(wrapper.get('[data-test="edit-account"]').text()).toBe('')
     consoleError.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('opens the model check modal for the clicked account row', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const detectButton = wrapper.findAll('button').find(button => button.text().includes('admin.accounts.detect'))
+    expect(detectButton).toBeDefined()
+    await detectButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="detect-account"]').text()).toBe('compact row')
     wrapper.unmount()
   })
 })
