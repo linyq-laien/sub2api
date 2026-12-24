@@ -108,14 +108,10 @@ func NewKeyDetectService(cfg *config.Config) *KeyDetectService {
 		dataDir = "./data"
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// Loopback self-calls must never be sent through an outbound HTTP proxy.
-	transport.Proxy = nil
-
 	s := &KeyDetectService{
 		baseURL:    fmt.Sprintf("http://%s:%d", host, port),
 		cachePath:  filepath.Join(dataDir, "lmfpd", "data.bin"),
-		httpClient: &http.Client{Timeout: keyDetectModelsTimeout, Transport: transport},
+		httpClient: newLoopbackHTTPClient(keyDetectModelsTimeout),
 		sem:        make(chan struct{}, keyDetectMaxConcurrent),
 	}
 	s.loadRunner = s.loadDefaultRunner
@@ -240,12 +236,20 @@ func (s *KeyDetectService) ListModels(ctx context.Context, key *APIKey) (*KeyDet
 	return opts, nil
 }
 
+func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	}
+	// Loopback self-calls must never be sent through an outbound HTTP proxy.
+	transport.Proxy = nil
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
 func (s *KeyDetectService) fetchGatewayModels(ctx context.Context, apiKey string) ([]string, string) {
 	client := s.httpClient
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = nil
-		client = &http.Client{Timeout: keyDetectModelsTimeout, Transport: transport}
+		client = newLoopbackHTTPClient(keyDetectModelsTimeout)
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, keyDetectModelsTimeout)
@@ -262,7 +266,7 @@ func (s *KeyDetectService) fetchGatewayModels(ctx context.Context, apiKey string
 	if err != nil {
 		return nil, err.Error()
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
