@@ -690,8 +690,13 @@ urlFallbackLoop:
 					}
 					// smartRetryActionContinue: 继续默认重试逻辑
 
-					// 账户/模型配额限流，重试 3 次（指数退避）- 默认逻辑（非 OAuth 账号或解析失败）
-					if attempt < antigravityMaxRetries {
+					// Google may reject a specific Gemini request without a quota reason.
+					// Replaying the identical payload amplifies the failure.
+					key := resolveFinalAntigravityModelKey(p.ctx, p.account, p.requestedModel)
+					if key == "" {
+						key = p.requestedModel
+					}
+					if attempt < antigravityMaxRetries && !genericGemini429(p.account, key, resp.StatusCode, resp.Header, respBody) {
 						upstreamMsg := strings.TrimSpace(extractAntigravityErrorMessage(respBody))
 						upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 						appendOpsUpstreamError(p.c, OpsUpstreamErrorEvent{
@@ -1350,6 +1355,14 @@ func (s *AntigravityGatewayService) handleUpstreamError(
 			modelKey = resolveAntigravityModelKey(requestedModel)
 		}
 		if modelKey != "" {
+			// An unspecified rejection says nothing about other Gemini models.
+			// Keep the configured cooldown, scoped to the scheduler's mapped key.
+			if genericGemini429(account, modelKey, statusCode, headers, body) {
+				if setModelRateLimitByModelName(ctx, s.accountRepo, account.ID, modelKey, prefix, statusCode, resetAt, false) {
+					s.updateAccountModelRateLimitInCache(ctx, account, modelKey, resetAt)
+				}
+				return nil
+			}
 			if !s.setAntigravityModelRateLimits(ctx, s.accountRepo, account, modelKey, prefix, statusCode, resetAt, false) {
 				logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 model_rate_limit_set_failed model=%s", prefix, modelKey)
 			} else {

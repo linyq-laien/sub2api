@@ -28,6 +28,8 @@ type ModelAvailabilityDiagnosis struct {
 	// means no recovery time could be determined, in which case handlers must
 	// omit the Retry-After header rather than guess.
 	RetryAfterSeconds int
+	// True only when every supporting account is in a model cooldown.
+	AllModelRateLimited bool
 }
 
 // ModelAvailabilityDiagnoser is implemented by gateway services that can
@@ -134,6 +136,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
 		// the pool-level hint must be omitted rather than inflated by a cooling peer.
 		hasUncooledCandidate := false
+		allModelLimited := platform == PlatformAntigravity && !poolActive
 		for i := range accounts {
 			if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
 				continue
@@ -150,6 +153,9 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			if supported {
 				diag.HasModelSupport = true
+				if allModelLimited && !accounts[i].isModelRateLimitedWithContext(ctx, requestedModel) {
+					allModelLimited = false
+				}
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {
 						earliestRecovery = remaining
@@ -163,6 +169,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 			earliestRecovery = 0
 		}
 		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
+		diag.AllModelRateLimited = diag.HasModelSupport && allModelLimited && diag.RetryAfterSeconds > 0
 		return diag, true
 	})
 }

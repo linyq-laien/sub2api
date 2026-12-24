@@ -246,7 +246,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
 				message := cls.Message
-				if !cls.ModelNotFound {
+				if cls.Status == http.StatusServiceUnavailable && err.Error() != service.ErrNoAvailableAccounts.Error() {
 					message = "No available accounts: " + err.Error()
 				}
 				h.chatCompletionsErrorResponse(c, cls.Status, cls.ErrType, message)
@@ -622,6 +622,7 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 	}
 	if lastErr != nil {
 		applyRateLimitRetryAfter(c, lastErr, h.cfg)
+		h.applyAntigravityCooldownHint(c, lastErr)
 	}
 	if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(lastErr)
@@ -644,6 +645,12 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage())
 		return
+	}
+	if statusCode == http.StatusTooManyRequests {
+		if key, ok := middleware2.GetAPIKeyFromContext(c); ok && effectiveAPIKeyPlatform(c, key) == service.PlatformAntigravity {
+			h.chatCompletionsErrorResponse(c, statusCode, "rate_limit_error", "Upstream rate limit reached for this model. Please retry later.")
+			return
+		}
 	}
 	h.chatCompletionsErrorResponse(c, statusCode, "server_error", "All available accounts exhausted")
 }

@@ -12,9 +12,11 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.uber.org/zap"
 )
 
 type antigravityCompatProtocol uint8
@@ -242,7 +244,41 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 		return nil, s.handleAntigravityCompatTransportError(c, err)
 	}
 
+	if isAntigravityGeminiModel(call.billingModel) && (result.resp.StatusCode == http.StatusOK || result.resp.StatusCode == http.StatusTooManyRequests) {
+		logGeminiRequestSizes(ctx, account.ID, call, result.resp.StatusCode)
+	}
 	return s.consumeAntigravityCompatResponse(ctx, c, account, call, result.resp)
+}
+
+// Measure serialized sections of the actual converted request. Never log
+// prompts, tool names, arguments, tool schemas, or the project identifier.
+func logGeminiRequestSizes(ctx context.Context, accountID int64, call *antigravityCompatUpstreamCall, status int) {
+	log := logger.FromContext(ctx)
+	if !log.Core().Enabled(zap.InfoLevel) {
+		return
+	}
+	var system, tools, contents, declarations, turns int
+	gjson.GetBytes(call.geminiBody, "request").ForEach(func(key, val gjson.Result) bool {
+		switch key.Str {
+		case "systemInstruction":
+			system = len(val.Raw)
+		case "tools":
+			tools = len(val.Raw)
+			val.ForEach(func(_, tool gjson.Result) bool {
+				declarations += int(tool.Get("functionDeclarations.#").Int())
+				return true
+			})
+		case "contents":
+			contents = len(val.Raw)
+			val.ForEach(func(_, _ gjson.Result) bool { turns++; return true })
+		}
+		return true
+	})
+	log.Info("antigravity.gemini_request_sizes",
+		zap.Int64("account_id", accountID), zap.Int("upstream_status", status),
+		zap.Int("input_bytes", len(call.request.originalBody)), zap.Int("upstream_bytes", len(call.geminiBody)),
+		zap.Int("system_bytes", system), zap.Int("tools_bytes", tools), zap.Int("functions", declarations),
+		zap.Int("contents_bytes", contents), zap.Int("contents_count", turns))
 }
 
 func (s *AntigravityGatewayService) prepareAntigravityCompatCall(

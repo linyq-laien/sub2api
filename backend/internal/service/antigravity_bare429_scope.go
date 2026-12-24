@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -28,6 +29,19 @@ func isBareAntigravity429(statusCode int, headers http.Header, body []byte) bool
 		return false
 	}
 	return ParseGeminiRateLimitResetTime(body) == nil && antigravity429RetryAt(statusCode, headers, nil).IsZero()
+}
+
+// Only the generic Gemini response seen on individual requests. A retry hint,
+// quota reason, or capacity diagnosis must retain the provider's policy.
+func genericGemini429(account *Account, model string, status int, headers http.Header, body []byte) bool {
+	if account == nil || account.Platform != PlatformAntigravity || status != http.StatusTooManyRequests ||
+		!isAntigravityGeminiModel(model) || isAntigravityGeminiImageModel(model) ||
+		headers.Get("Retry-After") != "" || headers.Get("Retry-After-Ms") != "" {
+		return false
+	}
+	return gjson.GetBytes(body, "error.status").String() == "RESOURCE_EXHAUSTED" &&
+		strings.TrimSpace(gjson.GetBytes(body, "error.message").String()) == "Resource has been exhausted (e.g. check quota)." &&
+		isBareAntigravity429(status, headers, body)
 }
 
 // antigravity429RetryAt uses an explicit Retry-After and a later reset from
@@ -74,8 +88,8 @@ func claimBare429Cooldown(c *gin.Context, accountID int64) bool {
 }
 
 // handleUpstreamErrorAfterRetryLoop applies an error the retry loop handed back
-// as a response. A bare 429 there was already decided by the loop: the account
-// this request cooled may be cooled again, any other is left alone. Without this
+// as a response. A bare 429 there was already decided by the loop: do not
+// write the same cooldown twice or penalize a second account. Without this
 // the compat, Gemini and Claude paths cooled every account the loop had skipped
 // (2026-11-19: one 2 MB Codex request cooled #2, #7 and #6 every few minutes).
 func (s *AntigravityGatewayService) handleUpstreamErrorAfterRetryLoop(
@@ -84,9 +98,12 @@ func (s *AntigravityGatewayService) handleUpstreamErrorAfterRetryLoop(
 	requestedModel string,
 	groupID int64, sessionHash string, isStickySession bool,
 ) *handleModelRateLimitResult {
-	if isBareAntigravity429(statusCode, headers, body) && !claimBare429Cooldown(c, account.ID) {
-		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (after retry loop)", prefix, statusCode, account.ID)
-		return nil
+	if isBareAntigravity429(statusCode, headers, body) && c != nil {
+		if c.GetInt64(antigravityBare429CooledAccountKey) != 0 {
+			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (after retry loop)", prefix, statusCode, account.ID)
+			return nil
+		}
+		claimBare429Cooldown(c, account.ID)
 	}
 	return s.handleUpstreamError(ctx, prefix, account, statusCode, headers, body, requestedModel, groupID, sessionHash, isStickySession)
 }

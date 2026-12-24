@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -429,4 +432,49 @@ func TestClassifySelectionFailureError_NewReasonBreakdownStillUpgrades(t *testin
 	require.Equal(t, http.StatusTooManyRequests, got.Status)
 	require.Equal(t, "rate_limit_error", got.ErrType)
 	require.False(t, got.ModelNotFound)
+}
+
+func TestAntigravityModelCooldownRetryAfter(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true, AllModelRateLimited: true, RetryAfterSeconds: 57}}
+	cls := classifyNoAccountErrorFromGin(c, fd, &service.APIKey{GroupID: ptrInt64(29)}, "gemini-helium-medium", "", service.PlatformAntigravity)
+	cls = classifySelectionFailureError(service.ErrNoAvailableAccounts, cls)
+	require.Equal(t, http.StatusTooManyRequests, cls.Status)
+	require.Equal(t, "rate_limit_error", cls.ErrType)
+	require.Equal(t, "57", c.Writer.Header().Get("Retry-After"))
+}
+
+func TestAntigravityFirst429RetryAfter(t *testing.T) {
+	const model = "gemini-helium-medium"
+	gid := int64(29)
+	account := service.Account{
+		ID: 84, Platform: service.PlatformAntigravity, Status: service.StatusActive, Schedulable: true,
+		Credentials: map[string]any{"model_mapping": map[string]any{model: model}},
+		Extra:       map[string]any{"model_rate_limits": map[string]any{model: map[string]any{"rate_limit_reset_at": time.Now().Add(time.Minute).Format(time.RFC3339)}}},
+	}
+	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{gid: {account}}})
+	for _, protocol := range []string{"chat", "responses"} {
+		for _, explicit := range []bool{true, false} {
+			c := newTestGinContextWithRequest()
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{GroupID: &gid, Group: &service.Group{Platform: service.PlatformAntigravity}})
+			setOpsRequestContext(c, model, true)
+			upstream := &service.UpstreamFailoverError{StatusCode: 429, ResponseHeaders: http.Header{}}
+			if explicit {
+				upstream.ResponseHeaders.Set("Retry-After", "120")
+			}
+			if protocol == "chat" {
+				h.handleCCFailoverExhausted(c, upstream, false)
+			} else {
+				h.handleResponsesFailoverExhausted(c, upstream, false)
+			}
+			require.Equal(t, 429, c.Writer.Status())
+			seconds, err := strconv.Atoi(c.Writer.Header().Get("Retry-After"))
+			require.NoError(t, err)
+			if explicit {
+				require.Equal(t, 120, seconds)
+			} else {
+				require.InDelta(t, 60, seconds, 2)
+			}
+		}
+	}
 }

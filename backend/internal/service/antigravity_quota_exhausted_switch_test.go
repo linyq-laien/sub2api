@@ -123,8 +123,8 @@ func TestAntigravityRetryLoop_QuotaExhausted_CreditsRetryFailed_SwitchesOnce(t *
 	require.Equal(t, 1, out.cooled)
 }
 
-// 不变式：没有配额耗尽关键词的裸 429 仍走默认同号重试，重试用尽后返回 429 响应。
-func TestAntigravityRetryLoop_Bare429WithoutQuotaKeyword_StillRetriesSameAccount(t *testing.T) {
+// 通用 Gemini 429 原样交回上层，不对相同账号重复发送同一请求。
+func TestAntigravityRetryLoop_GenericGemini429_DoesNotReplay(t *testing.T) {
 	setupBare429Test(t)
 
 	out := runQuotaExhaustedLoop(t, newBare429TestContext(), bare429Account(31), bareAntigravity429Body, nil)
@@ -132,7 +132,7 @@ func TestAntigravityRetryLoop_Bare429WithoutQuotaKeyword_StillRetriesSameAccount
 	require.NoError(t, out.err)
 	require.NotNil(t, out.result)
 	require.Equal(t, http.StatusTooManyRequests, out.result.resp.StatusCode)
-	require.Equal(t, antigravityMaxRetries, out.calls)
+	require.Equal(t, 1, out.calls)
 	require.Equal(t, 1, out.cooled)
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -160,6 +161,14 @@ func classifyNoAccountError(
 			ModelNotFound: true,
 		}
 	}
+	if result.AllModelRateLimited && result.RetryAfterSeconds > 0 {
+		return noAccountErrorClassification{
+			Status:            http.StatusTooManyRequests,
+			ErrType:           "rate_limit_error",
+			Message:           "This model is temporarily rate-limited. Please retry later.",
+			RetryAfterSeconds: result.RetryAfterSeconds,
+		}
+	}
 	fallback.RetryAfterSeconds = result.RetryAfterSeconds
 	return fallback
 }
@@ -230,4 +239,21 @@ func openAICompatibleSelectionErrorForLog(err error, platform string) error {
 		return err
 	}
 	return fmt.Errorf("%s", message)
+}
+
+// Only advertise a local wait when every supporting account is cooling.
+// A provider-supplied Retry-After takes priority.
+func (h *GatewayHandler) applyAntigravityCooldownHint(c *gin.Context, last *service.UpstreamFailoverError) {
+	if last == nil || last.StatusCode != http.StatusTooManyRequests || c.Writer.Header().Get("Retry-After") != "" || c.Writer.Written() {
+		return
+	}
+	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil || effectiveAPIKeyPlatform(c, apiKey) != service.PlatformAntigravity {
+		return
+	}
+	model := c.GetString(opsModelKey)
+	cls := classifyNoAccountError(c.Request.Context(), h.gatewayService, apiKey, model, model, service.PlatformAntigravity)
+	if cls.Status == http.StatusTooManyRequests {
+		cls.applyRetryAfter(c)
+	}
 }
