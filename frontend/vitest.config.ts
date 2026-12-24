@@ -1,6 +1,29 @@
 import { defineConfig } from 'vitest/config'
 import { resolve } from 'path'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import vue from '@vitejs/plugin-vue'
+
+// 与 vite.config.ts 一致：runtime-only 别名要求已安装的 vue-i18n 主版本与 package.json 匹配。
+function assertVueI18nRuntimeCompatible(): void {
+  const frontendPkgPath = resolve(__dirname, 'package.json')
+  const rootPkg = JSON.parse(readFileSync(frontendPkgPath, 'utf-8'))
+  const expectedSpec: string = rootPkg.dependencies?.['vue-i18n'] ?? ''
+  const requireFromFrontend = createRequire(frontendPkgPath)
+  const installedPkgPath = requireFromFrontend.resolve('vue-i18n/package.json')
+  const installedVersion: string = JSON.parse(readFileSync(installedPkgPath, 'utf-8')).version
+  const expectedMajor = Number(expectedSpec.match(/\d+/)?.[0])
+  const installedMajor = Number(installedVersion.split('.')[0])
+
+  if (!Number.isInteger(installedMajor) || installedMajor < 10 || installedMajor !== expectedMajor) {
+    throw new Error(
+      `[vue-i18n] node_modules 中的 vue-i18n 版本为 ${installedVersion}，与 package.json 要求的 ` +
+        `${expectedSpec} 不一致，runtime-only 插值会失效。请先执行 pnpm install --frozen-lockfile 同步依赖。`
+    )
+  }
+}
+
+assertVueI18nRuntimeCompatible()
 
 export default defineConfig({
   plugins: [vue()],

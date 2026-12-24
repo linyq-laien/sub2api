@@ -1,7 +1,32 @@
 import { defineConfig, loadEnv, Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import checker from 'vite-plugin-checker'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'path'
+
+// runtime-only 构建（vue-i18n.runtime.esm-bundler.js）从 v10 起才内置 JIT（AST）编译器。
+// 若本地 node_modules 未随 package.json 同步（仍是 v9），别名到 runtime-only 会让
+// t(key, params) 原样返回未插值的模板字符串（如 "{count} 个账号"），且 vite build 不报错。
+// 在配置加载阶段直接失败，阻止用滞后依赖打出损坏的前端包。
+function assertVueI18nRuntimeCompatible(): void {
+  const frontendPkgPath = resolve(__dirname, 'package.json')
+  const rootPkg = JSON.parse(readFileSync(frontendPkgPath, 'utf-8'))
+  const expectedSpec: string = rootPkg.dependencies?.['vue-i18n'] ?? ''
+  const requireFromFrontend = createRequire(frontendPkgPath)
+  const installedPkgPath = requireFromFrontend.resolve('vue-i18n/package.json')
+  const installedVersion: string = JSON.parse(readFileSync(installedPkgPath, 'utf-8')).version
+  const expectedMajor = Number(expectedSpec.match(/\d+/)?.[0])
+  const installedMajor = Number(installedVersion.split('.')[0])
+
+  if (!Number.isInteger(installedMajor) || installedMajor < 10 || installedMajor !== expectedMajor) {
+    throw new Error(
+      `[vue-i18n] node_modules 中的 vue-i18n 版本为 ${installedVersion}，与 package.json 要求的 ` +
+        `${expectedSpec} 不一致。runtime-only 构建需要与 package.json 主版本一致且 >= 10，` +
+        `否则消息插值会静默失效。请先在 frontend/ 执行 pnpm install --frozen-lockfile 同步依赖。`
+    )
+  }
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -78,6 +103,8 @@ function injectPublicSettings(backendUrl: string): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
+  assertVueI18nRuntimeCompatible()
+
   // 加载环境变量
   const env = loadEnv(mode, process.cwd(), '')
   const backendUrl = env.VITE_DEV_PROXY_TARGET || 'http://localhost:8080'

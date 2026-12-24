@@ -243,6 +243,18 @@ git add ent/       # 生成的文件也要提交
 - [ ] 所有 test stub 补全新接口方法（如果改了 interface）
 - [ ] Ent 生成的代码已提交（如果改了 schema）
 
+---
+
+### 坑 12：node_modules 滞后 + 直接跑 vite build 导致 `{count}` 等占位符原样显示
+
+**问题**：`package.json` 升级了 `vue-i18n`（如升到 `^11.4.25`），但本地 `frontend/node_modules` 没跑 `pnpm install`（仍是 v9）。打包时如果用 `git archive` 导出干净源码再软链旧的 `node_modules`，并直接执行 `vite build`（跳过 `pnpm run build` 和测试），打出的包里所有带参数的 `t(key, params)` 都会原样返回模板字符串（`{count} 个账号`、`质量 {grade}/{score}`、`剩余 {days} 天`），不带参数的文案却正常。
+
+**原因**：`vite.config.ts` 把 `vue-i18n` 别名到 `vue-i18n/dist/vue-i18n.runtime.esm-bundler.js`（runtime-only，避免 CSP `unsafe-eval`）。从 v10 起 runtime-only 才内置 JIT（AST）消息编译器；v9 的 runtime-only 不含消息编译器，字符串消息无法运行时插值。
+
+**解决**：
+1. 升级依赖后先在 `frontend/` 执行 `pnpm install --frozen-lockfile`，不要直接软链旧 `node_modules` 裸跑 `vite build`。
+2. `vite.config.ts` / `vitest.config.ts` 已加启动前主版本断言，依赖滞后时会直接报错提示同步依赖；改动前端依赖后务必跑前端 `vitest`（不能只跑 Go 测试）。
+
 ## 五、常用命令速查
 
 ### 数据库操作
