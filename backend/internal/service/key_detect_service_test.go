@@ -121,6 +121,8 @@ func TestKeyDetectServiceListModelsParsesGatewayListAndPlatformDefaults(t *testi
 				{"id": "gemini-2.5-pro"},
 				{"id": "gemini-2.5-flash"},
 				{"id": "gemini-2.5-flash"},
+				{"id": "gemini-2.5-flash-image"},
+				{"id": "gpt-image-1"},
 			},
 		})
 	}))

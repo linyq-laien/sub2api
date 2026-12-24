@@ -38,6 +38,7 @@ const createApiKey = (): ApiKey =>
 
 const makeResponse = (
   overrides: Partial<{
+    model: string
     prediction: string
     predictionName: string
     familyPrediction: string
@@ -47,7 +48,7 @@ const makeResponse = (
 ): KeyDetectResponse => {
   const prediction = overrides.prediction ?? 'gpt-5'
   return {
-    model: 'gpt-5',
+    model: overrides.model ?? 'gpt-5',
     api: 'responses',
     duration_ms: 15200,
     bank_built_at: '2026-12-20T00:00:00Z',
@@ -158,6 +159,20 @@ describe('KeyDetectModal', () => {
     expect(wrapper.get('[data-test="response-models"]').text()).toContain('gpt-5-upstream')
     expect(wrapper.find('[data-test="candidates-table"] tbody').findAll('tr')).toHaveLength(2)
     expect(wrapper.get('[data-test="samples-panel"]').text()).toContain('300 / 300')
+    wrapper.unmount()
+  })
+
+  it('treats slash-separated variant cluster labels covering the target model as a match', async () => {
+    detect.mockResolvedValue(
+      makeResponse({ model: 'gpt-6.1-sol', prediction: 'gpt-6-astra', predictionName: 'gpt-6-astra/6.1-sol' })
+    )
+    const wrapper = await mountModal()
+    await wrapper.get('[data-test="model-input"]').setValue('gpt-6.1-sol')
+
+    await wrapper.get('[data-test="start-button"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('keys.detectModal.matchTitle')
     wrapper.unmount()
   })
 

@@ -176,6 +176,19 @@ func isValidKeyDetectAPI(api string) bool {
 	}
 }
 
+func isNonTextModelForDetect(id string) bool {
+	lower := strings.ToLower(id)
+	for _, token := range []string{
+		"image", "audio", "realtime", "tts", "embedding", "moderation",
+		"transcribe", "whisper", "video", "sora", "dall-e", "rerank", "codex-auto-review",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *KeyDetectService) ListModels(ctx context.Context, key *APIKey) (*KeyDetectOptions, error) {
 	platform := ""
 	if key != nil && key.Group != nil {
@@ -196,7 +209,7 @@ func (s *KeyDetectService) ListModels(ctx context.Context, key *APIKey) (*KeyDet
 	seen := make(map[string]struct{})
 	add := func(id string) {
 		id = strings.TrimPrefix(strings.TrimSpace(id), "models/")
-		if id == "" {
+		if id == "" || isNonTextModelForDetect(id) {
 			return
 		}
 		if _, ok := seen[id]; ok {

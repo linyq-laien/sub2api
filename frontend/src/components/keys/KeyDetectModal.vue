@@ -290,14 +290,25 @@ const normalizeModelId = (value: string | null | undefined): string => {
   return v.startsWith('models/') ? v.slice('models/'.length) : v
 }
 
-const sameModelId = (a: string | null | undefined, b: string | null | undefined): boolean => {
+const stripGptPrefix = (value: string): string => (value.startsWith('gpt-') ? value.slice(4) : value)
+
+const sameModelToken = (a: string | null | undefined, b: string | null | undefined): boolean => {
   const na = normalizeModelId(a)
   const nb = normalizeModelId(b)
   if (!na || !nb) return false
-  if (na === nb) return true
+  if (na === nb || stripGptPrefix(na) === stripGptPrefix(nb)) return true
   const shortA = na.includes('/') ? na.slice(na.lastIndexOf('/') + 1) : na
   const shortB = nb.includes('/') ? nb.slice(nb.lastIndexOf('/') + 1) : nb
-  return shortA === shortB
+  return shortA === shortB || stripGptPrefix(shortA) === stripGptPrefix(shortB)
+}
+
+// Dubias bank entries may group variants under a slash label like "gpt-6-astra/6.1-sol".
+const sameModelId = (requested: string | null | undefined, label: string | null | undefined): boolean => {
+  const raw = (label || '').trim()
+  if (!raw || !(requested || '').trim()) return false
+  if (sameModelToken(requested, raw)) return true
+  if (!raw.includes('/')) return false
+  return raw.split('/').some((part) => sameModelToken(requested, part))
 }
 
 const verdict = computed(() => {
@@ -320,7 +331,7 @@ const verdict = computed(() => {
     }
   }
 
-  const requestedCandidate = a.results.find((c) => sameModelId(c.model, requested))
+  const requestedCandidate = a.results.find((c) => sameModelId(requested, c.model) || sameModelId(requested, c.display_name))
   const sameFamily = Boolean(
     requestedCandidate && requestedCandidate.family && requestedCandidate.family === a.family_prediction
   )
