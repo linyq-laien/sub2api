@@ -600,14 +600,24 @@ export async function setSchedulable(id: number, schedulable: boolean): Promise<
 
 export type AccountDetectApi = 'chat_completions' | 'responses' | 'messages' | 'gemini'
 
+export interface AccountDetectKeyOption {
+  id: number
+  name: string
+  hint: string
+  group_name?: string
+  group_platform?: string
+}
+
 export interface AccountDetectOptions {
   models: string[]
   default_model: string
   default_api: string
   platform: string
   apis: string[]
+  api_key_id: number
   api_key_name?: string
   api_key_hint?: string
+  api_keys: AccountDetectKeyOption[]
 }
 
 export interface AccountDetectCandidate {
@@ -663,6 +673,7 @@ export interface AccountDetectResponse {
   model: string
   api: string
   api_key_name?: string
+  api_key_hint?: string
   duration_ms: number
   bank_built_at: string
   result: {
@@ -685,7 +696,7 @@ export async function getDetectOptions(
 
 export async function detectModel(
   id: number,
-  payload: { model: string; api: string },
+  payload: { model: string; api: string; api_key_id?: number },
   options?: { signal?: AbortSignal }
 ): Promise<AccountDetectResponse> {
   const { data } = await apiClient.post<AccountDetectResponse>(

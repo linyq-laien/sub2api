@@ -125,23 +125,29 @@ describe('AccountDetectModal', () => {
       default_api: 'responses',
       platform: 'openai',
       apis: ['chat_completions', 'responses', 'messages', 'gemini'],
+      api_key_id: 5,
       api_key_name: 'admin-active-key',
       api_key_hint: 'sk-123****abcd',
+      api_keys: [
+        { id: 5, name: 'admin-active-key', hint: 'sk-123****abcd' },
+        { id: 6, name: 'other-admin-key', hint: 'sk-456****efgh', group_name: 'G2' },
+      ],
     })
   })
 
-  it('loads account options and shows masked admin credential without plaintext key', async () => {
+  it('loads account options and shows masked admin credential selector without plaintext key', async () => {
     const wrapper = await mountModal()
     expect(getDetectOptions).toHaveBeenCalledWith(42, { signal: expect.any(AbortSignal) })
     expect((wrapper.get('[data-test="model-input"]').element as HTMLInputElement).value).toBe('gpt-5')
     const cred = wrapper.get('[data-test="credential-info"]').text()
     expect(cred).toContain('admin-active-key')
     expect(cred).toContain('sk-123****abcd')
+    expect((wrapper.get('[data-test="credential-info"] select').element as HTMLSelectElement).value).toBe('5')
     expect(wrapper.text()).toContain('target-account')
     wrapper.unmount()
   })
 
-  it('sends only model and api in detect request and renders match verdict', async () => {
+  it('sends model, api and default auto-loaded api_key_id and renders match verdict', async () => {
     detectModel.mockResolvedValue(makeResponse())
     const wrapper = await mountModal()
 
@@ -150,12 +156,28 @@ describe('AccountDetectModal', () => {
 
     expect(detectModel).toHaveBeenCalledWith(
       42,
-      { model: 'gpt-5', api: 'responses' },
+      { model: 'gpt-5', api: 'responses', api_key_id: 5 },
       { signal: expect.any(AbortSignal) }
     )
     expect(wrapper.get('[data-test="verdict-banner"]').text()).toContain('admin.accounts.detectModal.matchTitle')
     expect(wrapper.get('[data-test="response-models"]').text()).toContain('gpt-5')
     expect(wrapper.find('[data-test="candidates-table"] tbody').findAll('tr')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('allows switching to another selectable admin API key by id only', async () => {
+    detectModel.mockResolvedValue(makeResponse())
+    const wrapper = await mountModal()
+
+    await wrapper.get('[data-test="credential-info"] select').setValue('6')
+    await wrapper.get('[data-test="start-button"]').trigger('click')
+    await flushPromises()
+
+    expect(detectModel).toHaveBeenCalledWith(
+      42,
+      { model: 'gpt-5', api: 'responses', api_key_id: 6 },
+      { signal: expect.any(AbortSignal) }
+    )
     wrapper.unmount()
   })
 

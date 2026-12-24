@@ -38,21 +38,34 @@ var (
 	ErrNoAdminAPIKeyAvailable  = errors.New("no active API key found for an admin user; please create an active API key in API Keys first")
 )
 
-// KeyDetectOptions describes selectable models, protocol and masked key metadata for one check.
+// KeyDetectKeyOption is masked metadata for one selectable admin API key.
+type KeyDetectKeyOption struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Hint          string `json:"hint"`
+	GroupName     string `json:"group_name,omitempty"`
+	GroupPlatform string `json:"group_platform,omitempty"`
+}
+
+// KeyDetectOptions describes selectable models, protocol and admin key options for one check.
 type KeyDetectOptions struct {
-	Models       []string `json:"models"`
-	DefaultModel string   `json:"default_model"`
-	DefaultAPI   string   `json:"default_api"`
-	Platform     string   `json:"platform"`
-	APIs         []string `json:"apis"`
-	APIKeyName   string   `json:"api_key_name,omitempty"`
-	APIKeyHint   string   `json:"api_key_hint,omitempty"`
+	Models       []string             `json:"models"`
+	DefaultModel string               `json:"default_model"`
+	DefaultAPI   string               `json:"default_api"`
+	Platform     string               `json:"platform"`
+	APIs         []string             `json:"apis"`
+	APIKeyID     int64                `json:"api_key_id"`
+	APIKeyName   string               `json:"api_key_name,omitempty"`
+	APIKeyHint   string               `json:"api_key_hint,omitempty"`
+	APIKeys      []KeyDetectKeyOption `json:"api_keys"`
 }
 
 // KeyDetectRequest is the client payload for one Dubias detection round.
+// APIKeyID is optional; nil/0 uses the default auto-loaded admin API key.
 type KeyDetectRequest struct {
-	Model string `json:"model"`
-	API   string `json:"api"`
+	Model    string `json:"model"`
+	API      string `json:"api"`
+	APIKeyID *int64 `json:"api_key_id,omitempty"`
 }
 
 // KeyDetectResponse wraps Dubias's canonical snake_case round result with run metadata.
@@ -61,6 +74,7 @@ type KeyDetectResponse struct {
 	Model       string              `json:"model"`
 	API         string              `json:"api"`
 	APIKeyName  string              `json:"api_key_name,omitempty"`
+	APIKeyHint  string              `json:"api_key_hint,omitempty"`
 	DurationMs  int64               `json:"duration_ms"`
 	BankBuiltAt string              `json:"bank_built_at"`
 	Result      *lmfpd.DetectResult `json:"result"`
@@ -149,11 +163,26 @@ func (s *KeyDetectService) getRunner(ctx context.Context) (keyDetectRunner, erro
 	return runner, nil
 }
 
-// ResolveAdminAPIKey resolves an active API key belonging to an admin user, preferring
-// currentAdminUserID's own active key, then the first admin user's active key.
-func (s *KeyDetectService) ResolveAdminAPIKey(ctx context.Context, currentAdminUserID int64) (*APIKey, error) {
+// ResolveAdminAPIKey resolves an active admin API key. When requestedKeyID is non-nil and > 0,
+// that specific key is used after verifying it is active and belongs to an admin user;
+// otherwise defaults to currentAdminUserID's active key, then the first admin's active key.
+func (s *KeyDetectService) ResolveAdminAPIKey(ctx context.Context, currentAdminUserID int64, requestedKeyID *int64) (*APIKey, error) {
 	if s.apiKeyRepo == nil {
 		return nil, ErrNoAdminAPIKeyAvailable
+	}
+
+	if requestedKeyID != nil && *requestedKeyID > 0 {
+		key, err := s.apiKeyRepo.GetByID(ctx, *requestedKeyID)
+		if err != nil || key == nil {
+			return nil, fmt.Errorf("%w: selected API key not found", ErrInvalidKeyDetectRequest)
+		}
+		if key.Status != StatusAPIKeyActive || strings.TrimSpace(key.Key) == "" {
+			return nil, fmt.Errorf("%w: selected API key is not active", ErrInvalidKeyDetectRequest)
+		}
+		if err := s.ensureAdminKeyOwner(ctx, currentAdminUserID, key.UserID); err != nil {
+			return nil, err
+		}
+		return key, nil
 	}
 
 	seenUsers := make(map[int64]struct{})
@@ -210,6 +239,69 @@ func (s *KeyDetectService) ResolveAdminAPIKey(ctx context.Context, currentAdminU
 	return nil, ErrNoAdminAPIKeyAvailable
 }
 
+func (s *KeyDetectService) ensureAdminKeyOwner(ctx context.Context, currentAdminUserID, ownerUserID int64) error {
+	if ownerUserID == currentAdminUserID && ownerUserID > 0 {
+		return nil
+	}
+	if s.userRepo != nil && ownerUserID > 0 {
+		owner, err := s.userRepo.GetByID(ctx, ownerUserID)
+		if err == nil && owner != nil && owner.Role == RoleAdmin {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: selected API key must belong to an admin user", ErrInvalidKeyDetectRequest)
+}
+
+func keyOptionFromAPIKey(k *APIKey) KeyDetectKeyOption {
+	opt := KeyDetectKeyOption{ID: k.ID, Name: k.Name, Hint: MaskAuditCredential(k.Key)}
+	if k.Group != nil {
+		opt.GroupName = k.Group.Name
+		opt.GroupPlatform = k.Group.Platform
+	}
+	return opt
+}
+
+func (s *KeyDetectService) listActiveKeysOfUser(ctx context.Context, userID int64) ([]APIKey, error) {
+	keys, _, err := s.apiKeyRepo.ListByUserID(
+		ctx,
+		userID,
+		pagination.PaginationParams{Page: 1, PageSize: 50},
+		APIKeyListFilters{Status: StatusAPIKeyActive},
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]APIKey, 0, len(keys))
+	for _, k := range keys {
+		if k.Status == StatusAPIKeyActive && strings.TrimSpace(k.Key) != "" {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+func (s *KeyDetectService) listSelectableAdminKeys(ctx context.Context, currentAdminUserID int64) ([]APIKey, error) {
+	if s.apiKeyRepo == nil {
+		return nil, nil
+	}
+	if currentAdminUserID > 0 {
+		keys, err := s.listActiveKeysOfUser(ctx, currentAdminUserID)
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			return keys, nil
+		}
+	}
+	if s.userRepo != nil {
+		firstAdmin, err := s.userRepo.GetFirstAdmin(ctx)
+		if err == nil && firstAdmin != nil {
+			return s.listActiveKeysOfUser(ctx, firstAdmin.ID)
+		}
+	}
+	return nil, nil
+}
+
 // DefaultKeyDetectAPI picks Dubias's request protocol best suited to an account platform.
 func DefaultKeyDetectAPI(platform string) string {
 	switch platform {
@@ -248,9 +340,17 @@ func isNonTextModelForDetect(id string) bool {
 
 // BuildOptions assembles model/protocol options plus masked admin key metadata (never plaintext).
 func (s *KeyDetectService) BuildOptions(ctx context.Context, platform string, candidateModels []string, currentAdminUserID int64) (*KeyDetectOptions, error) {
-	key, err := s.ResolveAdminAPIKey(ctx, currentAdminUserID)
+	key, err := s.ResolveAdminAPIKey(ctx, currentAdminUserID, nil)
 	if err != nil {
 		return nil, err
+	}
+	selectable, err := s.listSelectableAdminKeys(ctx, currentAdminUserID)
+	if err != nil {
+		return nil, err
+	}
+	keyOptions := make([]KeyDetectKeyOption, 0, len(selectable))
+	for i := range selectable {
+		keyOptions = append(keyOptions, keyOptionFromAPIKey(&selectable[i]))
 	}
 
 	seen := make(map[string]struct{}, len(candidateModels))
@@ -284,8 +384,10 @@ func (s *KeyDetectService) BuildOptions(ctx context.Context, platform string, ca
 			KeyDetectAPIMessages,
 			KeyDetectAPIGemini,
 		},
+		APIKeyID:   key.ID,
 		APIKeyName: key.Name,
 		APIKeyHint: MaskAuditCredential(key.Key),
+		APIKeys:    keyOptions,
 	}, nil
 }
 
@@ -306,7 +408,7 @@ func (s *KeyDetectService) Detect(ctx context.Context, currentAdminUserID int64,
 		return nil, fmt.Errorf("%w: api must be chat_completions, responses, messages, or gemini", ErrInvalidKeyDetectRequest)
 	}
 
-	key, err := s.ResolveAdminAPIKey(ctx, currentAdminUserID)
+	key, err := s.ResolveAdminAPIKey(ctx, currentAdminUserID, req.APIKeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +448,7 @@ func (s *KeyDetectService) Detect(ctx context.Context, currentAdminUserID int64,
 		Model:       model,
 		API:         api,
 		APIKeyName:  key.Name,
+		APIKeyHint:  MaskAuditCredential(key.Key),
 		DurationMs:  time.Since(start).Milliseconds(),
 		BankBuiltAt: runner.BuiltAt(),
 		Result:      result,

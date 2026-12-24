@@ -30,6 +30,18 @@ type stubDetectKeyRepo struct {
 	byUser map[int64][]APIKey
 }
 
+func (r *stubDetectKeyRepo) GetByID(_ context.Context, id int64) (*APIKey, error) {
+	for _, list := range r.byUser {
+		for i := range list {
+			if list[i].ID == id {
+				k := list[i]
+				return &k, nil
+			}
+		}
+	}
+	return nil, ErrAPIKeyNotFound
+}
+
 func (r *stubDetectKeyRepo) ListByUserID(_ context.Context, userID int64, _ pagination.PaginationParams, filters APIKeyListFilters) ([]APIKey, *pagination.PaginationResult, error) {
 	if r.t != nil {
 		require.Equal(r.t, StatusAPIKeyActive, filters.Status)
@@ -46,10 +58,15 @@ func (r *stubDetectKeyRepo) ListByUserID(_ context.Context, userID int64, _ pagi
 type stubDetectUserRepo struct {
 	UserRepository
 	firstAdmin *User
+	users      map[int64]*User
 }
 
 func (r *stubDetectUserRepo) GetFirstAdmin(context.Context) (*User, error) {
 	return r.firstAdmin, nil
+}
+
+func (r *stubDetectUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+	return r.users[id], nil
 }
 
 func newTestKeyDetectService(t *testing.T, keyRepo *stubDetectKeyRepo, userRepo *stubDetectUserRepo, runner *fakeKeyDetectRunner) *KeyDetectService {
@@ -72,13 +89,13 @@ func TestResolveAdminAPIKeyPrefersCurrentAdminThenFirstAdmin(t *testing.T) {
 	}}
 	s := newTestKeyDetectService(t, keyRepo, &stubDetectUserRepo{firstAdmin: &User{ID: 9}}, &fakeKeyDetectRunner{})
 
-	key, err := s.ResolveAdminAPIKey(context.Background(), 5)
+	key, err := s.ResolveAdminAPIKey(context.Background(), 5, nil)
 	require.NoError(t, err)
 	require.Equal(t, "first-admin-active", key.Name)
 	require.Equal(t, "sk-first-admin-secret", key.Key)
 
 	keyRepo.byUser[5] = append(keyRepo.byUser[5], APIKey{ID: 51, Name: "current-admin-active", Status: StatusAPIKeyActive, Key: "sk-current-admin"})
-	key, err = s.ResolveAdminAPIKey(context.Background(), 5)
+	key, err = s.ResolveAdminAPIKey(context.Background(), 5, nil)
 	require.NoError(t, err)
 	require.Equal(t, "current-admin-active", key.Name)
 	require.Equal(t, "sk-current-admin", key.Key)
@@ -86,8 +103,38 @@ func TestResolveAdminAPIKeyPrefersCurrentAdminThenFirstAdmin(t *testing.T) {
 
 func TestResolveAdminAPIKeyReturnsClearErrorWhenNoActiveAdminKey(t *testing.T) {
 	s := newTestKeyDetectService(t, &stubDetectKeyRepo{byUser: map[int64][]APIKey{}}, &stubDetectUserRepo{}, &fakeKeyDetectRunner{})
-	_, err := s.ResolveAdminAPIKey(context.Background(), 5)
+	_, err := s.ResolveAdminAPIKey(context.Background(), 5, nil)
 	require.ErrorIs(t, err, ErrNoAdminAPIKeyAvailable)
+}
+
+func TestResolveAdminAPIKeyExplicitSelectionChecksOwnershipAndStatus(t *testing.T) {
+	keyRepo := &stubDetectKeyRepo{byUser: map[int64][]APIKey{
+		7: {
+			{ID: 70, UserID: 7, Name: "admin2-key", Status: StatusAPIKeyActive, Key: "sk-admin2"},
+			{ID: 71, UserID: 7, Name: "disabled-key", Status: StatusAPIKeyDisabled, Key: "sk-off"},
+		},
+		8: {{ID: 80, UserID: 8, Name: "normal-user-key", Status: StatusAPIKeyActive, Key: "sk-normal"}},
+	}}
+	userRepo := &stubDetectUserRepo{
+		users: map[int64]*User{
+			7: {ID: 7, Role: RoleAdmin},
+			8: {ID: 8, Role: RoleUser},
+		},
+	}
+	s := newTestKeyDetectService(t, keyRepo, userRepo, &fakeKeyDetectRunner{})
+
+	id70 := int64(70)
+	key, err := s.ResolveAdminAPIKey(context.Background(), 1, &id70)
+	require.NoError(t, err, "another admin's active key is allowed")
+	require.Equal(t, "admin2-key", key.Name)
+
+	id71 := int64(71)
+	_, err = s.ResolveAdminAPIKey(context.Background(), 1, &id71)
+	require.ErrorIs(t, err, ErrInvalidKeyDetectRequest, "disabled key rejected")
+
+	id80 := int64(80)
+	_, err = s.ResolveAdminAPIKey(context.Background(), 1, &id80)
+	require.ErrorIs(t, err, ErrInvalidKeyDetectRequest, "non-admin user's key rejected")
 }
 
 func TestBuildOptionsFiltersNonTextModelsAndNeverLeaksPlaintextKey(t *testing.T) {
@@ -104,9 +151,12 @@ func TestBuildOptionsFiltersNonTextModelsAndNeverLeaksPlaintextKey(t *testing.T)
 	require.Equal(t, []string{"gpt-5.2", "gpt-5.4"}, opts.Models)
 	require.Equal(t, "gpt-5.2", opts.DefaultModel)
 	require.Equal(t, KeyDetectAPIResponses, opts.DefaultAPI)
+	require.Equal(t, int64(1), opts.APIKeyID)
 	require.Equal(t, "admin-key", opts.APIKeyName)
 	require.NotEmpty(t, opts.APIKeyHint)
 	require.NotContains(t, opts.APIKeyHint, secret)
+	require.Len(t, opts.APIKeys, 1)
+	require.Equal(t, int64(1), opts.APIKeys[0].ID)
 
 	raw, err := json.Marshal(opts)
 	require.NoError(t, err)

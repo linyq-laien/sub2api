@@ -20,14 +20,18 @@
       </div>
       <p class="-mt-3 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.subtitle') }}</p>
 
-      <div
-        v-if="options && (options.api_key_name || options.api_key_hint)"
-        class="flex flex-wrap items-center gap-2 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:bg-dark-800 dark:text-gray-200"
-        data-test="credential-info"
-      >
-        <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.credentialLabel') }}:</span>
-        <span class="font-medium">{{ options.api_key_name || '-' }}</span>
-        <span v-if="options.api_key_hint" class="font-mono text-gray-500 dark:text-gray-400">{{ options.api_key_hint }}</span>
+      <div v-if="options" class="space-y-1.5" data-test="credential-info">
+        <label class="block text-sm font-medium text-gray-700 dark:text-gray-200">
+          {{ t('admin.accounts.detectModal.credentialLabel') }}
+        </label>
+        <Select
+          v-model="apiKeyId"
+          :options="keySourceOptions"
+          :disabled="running || loadingOptions || keySourceOptions.length === 0"
+          :aria-label="t('admin.accounts.detectModal.credentialLabel')"
+          data-test="credential-select"
+        />
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.detectModal.credentialHint') }}</p>
       </div>
 
       <fieldset :disabled="running || loadingOptions" class="space-y-4">
@@ -259,6 +263,7 @@ const loadingOptions = ref(false)
 const loadError = ref('')
 const model = ref('')
 const api = ref<AccountDetectApi>('chat_completions')
+const apiKeyId = ref<number | string | null>(null)
 const running = ref(false)
 const runError = ref('')
 const infoMessage = ref('')
@@ -268,6 +273,13 @@ const elapsedSeconds = ref(0)
 let optionsController: AbortController | null = null
 let runController: AbortController | null = null
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
+
+const keySourceOptions = computed(() =>
+  (options.value?.api_keys || []).map((k) => ({
+    value: k.id,
+    label: `${k.name} (${k.hint})${k.group_name ? ` · ${k.group_name}` : ''}`
+  }))
+)
 
 const apiOptions = computed(() => [
   { value: 'chat_completions', label: t('admin.accounts.detectModal.apiChatCompletions') },
@@ -411,6 +423,7 @@ const resetState = () => {
   infoMessage.value = ''
   result.value = null
   model.value = ''
+  apiKeyId.value = null
   elapsedSeconds.value = 0
 }
 
@@ -424,6 +437,7 @@ const loadOptions = async (accountId: number) => {
     if (controller.signal.aborted || !props.show) return
     options.value = loaded
     model.value = loaded.default_model || loaded.models[0] || ''
+    apiKeyId.value = loaded.api_key_id || loaded.api_keys?.[0]?.id || null
     const allowedApis = ['chat_completions', 'responses', 'messages', 'gemini']
     api.value = (allowedApis.includes(loaded.default_api) ? loaded.default_api : 'chat_completions') as AccountDetectApi
   } catch (err: any) {
@@ -467,9 +481,16 @@ const startDetect = async () => {
   runController = controller
 
   try {
+    const payload: { model: string; api: string; api_key_id?: number } = {
+      model: model.value.trim(),
+      api: api.value
+    }
+    if (apiKeyId.value !== null && Number(apiKeyId.value) > 0) {
+      payload.api_key_id = Number(apiKeyId.value)
+    }
     const response = await accountsAPI.detectModel(
       props.account.id,
-      { model: model.value.trim(), api: api.value },
+      payload,
       { signal: controller.signal }
     )
     if (controller.signal.aborted) return
